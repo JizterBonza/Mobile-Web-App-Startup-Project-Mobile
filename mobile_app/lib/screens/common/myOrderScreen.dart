@@ -1394,7 +1394,8 @@ class _MyOrderScreenState extends State<MyOrderScreen>
 
   Widget _buildOrderItemRow(Map<String, dynamic> item) {
     final nestedItem = item['item'] as Map<String, dynamic>?;
-    final itemName = nestedItem?['item_name']?.toString() ??
+    final itemName = item['item_name_at_purchase']?.toString() ??
+        nestedItem?['item_name']?.toString() ??
         item['item_name']?.toString() ??
         item['name']?.toString() ??
         'Unknown Item';

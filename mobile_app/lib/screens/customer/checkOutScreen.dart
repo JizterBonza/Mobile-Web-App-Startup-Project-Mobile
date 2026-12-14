@@ -313,8 +313,11 @@ class _CheckOutScreenState extends State<CheckOutScreen> {
         );
       }
 
+      final optionId = _parseId(cartItem['item_selling_option_id']);
       final item = <String, dynamic>{
         'item_id': itemId,
+        if (optionId != null)
+          'item_selling_option_id': optionId,
         'shop_id': shopId,
         'quantity': _parseQuantity(cartItem['quantity']),
         'price_at_purchase': _getEffectivePrice(cartItem),

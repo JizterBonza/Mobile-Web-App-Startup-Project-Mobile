@@ -271,6 +271,9 @@ class CartService extends ApiService {
         if (parentCartId != null) 'cartId': parentCartId,
         if (parentCartId != null) 'parent_cart_id': parentCartId,
         'item_id': line['item_id'] ?? data['item_id'] ?? item['id'],
+        'item_selling_option_id': data['item_selling_option_id'] ?? line['item_selling_option_id'],
+        'selling_option_label': data['selling_option_label'] ?? line['selling_option_label'],
+        'selling_option_available': data['selling_option_available'] ?? line['selling_option_available'],
 
         // Shop/product information used by CartScreen.
         'shop_id': item['shop_id'] ?? data['shop_id'],
@@ -302,6 +305,7 @@ class CartService extends ApiService {
     required String itemId,
     required double price,
     required int quantity,
+    int? sellingOptionId,
   }) async {
     try {
       final token = await ApiService.getToken();
@@ -317,6 +321,7 @@ class CartService extends ApiService {
       final body = {
         'user_id': _normalizeId(userId),
         'item_id': _normalizeId(itemId),
+        if (sellingOptionId != null) 'item_selling_option_id': sellingOptionId,
         'price': price,
         'quantity': quantity,
       };

@@ -39,6 +39,28 @@ class ProductDetailScreen extends StatefulWidget {
 class _ProductDetailScreenState extends State<ProductDetailScreen> {
   int _selectedImageIndex = 0;
   int _quantity = 1;
+  int? _selectedSellingOptionId;
+
+  List<Map<String, dynamic>> get _sellingOptions {
+    final raw = _currentProduct?['selling_options'];
+    if (raw is! List) return [];
+    return raw.whereType<Map>().map((option) => Map<String, dynamic>.from(option)).toList();
+  }
+
+  Map<String, dynamic>? get _sellingOption {
+    final options = _sellingOptions;
+    if (options.length == 1) return options.first;
+    for (final option in options) {
+      if (option['id'] == _selectedSellingOptionId) return option;
+    }
+    return null;
+  }
+
+  int? get _sellingOptionId => _sellingOption?['id'] as int?;
+
+  bool _matchesCartOption(Map<String, dynamic> line) =>
+      line['item_id']?.toString() == widget.productId.toString() &&
+      line['item_selling_option_id']?.toString() == _sellingOptionId?.toString();
   bool _isFavorite = false;
   bool _showAllReviews = false;
   bool _isAddingToCart = false;
@@ -117,6 +139,7 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
         _loadingFullDetails = false;
         _selectedImageIndex = 0;
         _selectedVariantIndex = 0;
+        _selectedSellingOptionId = null;
         _quantity = 1;
       });
       _ensureShopLoaded(details['shop_id']);
@@ -445,10 +468,15 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
 
     final productName = product?['item_name'] ?? 'Product';
     final displayPrice = ItemDisplayPrice.fromItem(product);
-    final productPrice = _parsePrice(displayPrice.price);
-    final regularPrice = displayPrice.strikethrough;
+    final option = _sellingOption;
+    final productPrice = _parsePrice(option?['effective_price'] ?? displayPrice.price);
+    final regularPrice = option == null
+        ? displayPrice.strikethrough
+        : (_parsePrice(option['list_price']) > productPrice ? _parsePrice(option['list_price']) : null);
     final productDescription = product?['item_description']?.toString() ?? '';
-    final productStock = _parseStock(product?['item_quantity']);
+    final productStock = _sellingOptions.isNotEmpty || product?['requires_selling_option'] == true
+        ? _parseStock(option?['available_quantity'])
+        : _parseStock(product?['item_quantity']);
     final images = _resolveProductImages(product);
     final categoryName = _resolveCategoryName(context, product);
     final soldCount = _parseSoldCount(product?['sold_count']);
@@ -1531,6 +1559,7 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
       final result = await cartService.addToCart(
         userId: userId,
         itemId: widget.productId.toString(),
+        sellingOptionId: _sellingOptionId,
         price: price,
         quantity: _quantity,
       );
@@ -1589,13 +1618,12 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
       }
 
       final cartService = CartService();
-      final productIdStr = widget.productId.toString();
 
       // Fetch first so we set quantity instead of stacking via addToCart.
       var cartItems = await cartService.fetchCartItemsFromAPI(userId);
       Map<String, dynamic>? cartLine;
       for (final item in cartItems) {
-        if (item['item_id']?.toString() == productIdStr) {
+        if (_matchesCartOption(item)) {
           cartLine = item;
           break;
         }
@@ -1619,7 +1647,8 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
       } else {
         final result = await cartService.addToCart(
           userId: userId,
-          itemId: productIdStr,
+          itemId: widget.productId.toString(),
+          sellingOptionId: _sellingOptionId,
           price: price,
           quantity: _quantity,
         );
@@ -1634,7 +1663,7 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
 
         cartItems = await cartService.fetchCartItemsFromAPI(userId);
         for (final item in cartItems) {
-          if (item['item_id']?.toString() == productIdStr) {
+          if (_matchesCartOption(item)) {
             cartLine = item;
             break;
           }
@@ -1666,10 +1695,15 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
             : int.tryParse(cartLine['shop_id'].toString()) ??
                 cartLine['shop_id'],
         'shop_name': cartLine['shop_name'],
+        'item_selling_option_id': cartLine['item_selling_option_id'],
+        'selling_option_label': cartLine['selling_option_label'],
         'quantity': _quantity,
         'price_snapshot':
             cartLine['price_snapshot']?.toString() ?? price.toStringAsFixed(2),
-        'item_name': cartLine['item_name'] ?? product?['item_name'],
+        'item_name': [
+          cartLine['item_name'] ?? product?['item_name'],
+          cartLine['selling_option_label'],
+        ].whereType<Object>().join(' · '),
         if (cartLine['item'] is Map) 'item': cartLine['item'],
         'effective_price': price.toStringAsFixed(2),
         'item_quantity': cartLine['item_quantity']?.toString() ??
@@ -1757,6 +1791,7 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
     }
     final actionsBusy = _isAddingToCart || _isBuyingNow;
     final canAct = inStock && _categoriesReady && !actionsBusy;
+    final sellingOptions = _sellingOptions;
 
     return Container(
       decoration: BoxDecoration(
@@ -1774,6 +1809,27 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (sellingOptions.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                child: DropdownButtonFormField<int>(
+                  value: _sellingOptionId,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Selling option'),
+                  items: sellingOptions.map((option) {
+                    final available = _parseStock(option['available_quantity']) > 0;
+                    return DropdownMenuItem<int>(
+                      value: option['id'] as int,
+                      enabled: available,
+                      child: Text(available ? option['label'].toString() : "${option['label']} (sold out)"),
+                    );
+                  }).toList(),
+                  onChanged: actionsBusy ? null : (id) => setState(() {
+                    _selectedSellingOptionId = id;
+                    _quantity = 1;
+                  }),
+                ),
+              ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
               child: Row(
