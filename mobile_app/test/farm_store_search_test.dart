@@ -15,6 +15,10 @@ class _SearchFarmsService extends FarmsService {
   }
 
   @override
+  Future<List<Map<String, dynamic>>> fetchFarmBloodlines(dynamic id) async =>
+      const [];
+
+  @override
   Future<Map<String, dynamic>> fetchFarmWithListings(dynamic id) async {
     calls++;
     return {

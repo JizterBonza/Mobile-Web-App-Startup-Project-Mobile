@@ -1,7 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../../constants/constants.dart';
+import '../../services/api_service.dart';
 import '../../services/order_service.dart';
+import '../../services/rider_orders_realtime.dart';
 import '../../utils/rider_nav.dart';
 import '../../utils/snackbar_helper.dart';
 import '../../widgets/active_deliveries_section.dart';
@@ -20,8 +25,10 @@ class RiderAllDeliveriesScreen extends StatefulWidget {
       _RiderAllDeliveriesScreenState();
 }
 
-class _RiderAllDeliveriesScreenState extends State<RiderAllDeliveriesScreen> {
+class _RiderAllDeliveriesScreenState extends State<RiderAllDeliveriesScreen>
+    with RouteAware {
   late final OrderService _orderService;
+  late final int _sessionRevision;
   List<Map<String, dynamic>> _activeOrders = [];
   List<Map<String, dynamic>> _incomingOrders = [];
   int _activeCount = 0;
@@ -32,7 +39,15 @@ class _RiderAllDeliveriesScreenState extends State<RiderAllDeliveriesScreen> {
   String? _incomingError;
   int _selectedTab = 0;
   int _activeRequestId = 0;
-  int _incomingRequestId = 0;
+  bool _hasLoadedIncoming = false;
+  bool _routeVisible = true;
+  int _routeRevision = 0;
+  PageRoute<dynamic>? _route;
+  RiderOrdersRealtime? _riderOrders;
+  VoidCallback? _stopWatching;
+  Timer? _incomingDebounce;
+  Completer<void>? _pendingIncoming;
+  bool _fetchingIncoming = false;
   final Set<String> _acceptingOrderIds = {};
   final Set<String> _acceptConfirmationOrderIds = {};
 
@@ -45,7 +60,67 @@ class _RiderAllDeliveriesScreenState extends State<RiderAllDeliveriesScreen> {
   void initState() {
     super.initState();
     _orderService = widget.orderService ?? OrderService();
+    _sessionRevision = ApiService.sessionRevision;
     _loadBothTabs();
+  }
+
+  bool get _hasCurrentSession => _sessionRevision == ApiService.sessionRevision;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _riderOrders = context.read<RiderOrdersRealtime?>();
+    final route = ModalRoute.of(context);
+    if (_riderOrders == null ||
+        route is! PageRoute ||
+        identical(_route, route)) {
+      return;
+    }
+    if (_route != null) riderOrdersRouteObserver.unsubscribe(this);
+    _route = route;
+    riderOrdersRouteObserver.subscribe(this, route);
+    if (route.isCurrent) {
+      _watchRiderOrders();
+    } else {
+      _leaveVisibleRoute();
+    }
+  }
+
+  void _watchRiderOrders() {
+    if (_hasCurrentSession) {
+      _stopWatching ??= _riderOrders?.watch(_scheduleIncomingRefresh);
+    }
+  }
+
+  @override
+  void didPushNext() => _leaveVisibleRoute();
+
+  @override
+  void didPop() => _leaveVisibleRoute();
+
+  @override
+  void didPopNext() {
+    _routeVisible = true;
+    _watchRiderOrders();
+    unawaited(_loadIncomingDeliveries());
+  }
+
+  void _leaveVisibleRoute() {
+    _routeVisible = false;
+    _routeRevision++;
+    _stopWatching?.call();
+    _stopWatching = null;
+    _incomingDebounce?.cancel();
+    _incomingDebounce = null;
+    _pendingIncoming?.complete();
+    _pendingIncoming = null;
+  }
+
+  @override
+  void dispose() {
+    riderOrdersRouteObserver.unsubscribe(this);
+    _leaveVisibleRoute();
+    super.dispose();
   }
 
   Future<void> _loadBothTabs() async {
@@ -63,14 +138,18 @@ class _RiderAllDeliveriesScreenState extends State<RiderAllDeliveriesScreen> {
       final result = await _orderService.fetchActiveDeliveries();
       final orders = _ordersFrom(result['orders']);
       final count = _countFrom(result['count'], orders.length);
-      if (!mounted || requestId != _activeRequestId) return;
+      if (!mounted || !_hasCurrentSession || requestId != _activeRequestId) {
+        return;
+      }
       setState(() {
         _activeOrders = orders;
         _activeCount = count;
         _isLoadingActive = false;
       });
     } catch (error) {
-      if (!mounted || requestId != _activeRequestId) return;
+      if (!mounted || !_hasCurrentSession || requestId != _activeRequestId) {
+        return;
+      }
       setState(() {
         _activeOrders = [];
         _activeCount = 0;
@@ -80,28 +159,73 @@ class _RiderAllDeliveriesScreenState extends State<RiderAllDeliveriesScreen> {
     }
   }
 
-  Future<void> _loadIncomingDeliveries() async {
-    if (!mounted) return;
-    final requestId = ++_incomingRequestId;
-    setState(() {
-      _isLoadingIncoming = true;
-      _incomingError = null;
+  bool get _canRefreshIncoming =>
+      mounted && _routeVisible && _hasCurrentSession;
+
+  void _scheduleIncomingRefresh() {
+    if (!_canRefreshIncoming || _incomingDebounce != null) return;
+    if (_fetchingIncoming) {
+      _pendingIncoming ??= Completer<void>();
+      return;
+    }
+    _incomingDebounce = Timer(const Duration(milliseconds: 200), () {
+      _incomingDebounce = null;
+      unawaited(_loadIncomingDeliveries());
     });
+  }
+
+  Future<void> _loadIncomingDeliveries() {
+    if (!_canRefreshIncoming) return Future<void>.value();
+    _incomingDebounce?.cancel();
+    _incomingDebounce = null;
+    final pending = _pendingIncoming ??= Completer<void>();
+    if (!_fetchingIncoming) unawaited(_drainIncomingRefreshes());
+    return pending.future;
+  }
+
+  Future<void> _drainIncomingRefreshes() async {
+    _fetchingIncoming = true;
+    try {
+      while (_canRefreshIncoming && _pendingIncoming != null) {
+        final pending = _pendingIncoming!;
+        _pendingIncoming = null;
+        try {
+          await _fetchIncomingDeliveries();
+        } finally {
+          pending.complete();
+        }
+      }
+    } finally {
+      _fetchingIncoming = false;
+      _pendingIncoming?.complete();
+      _pendingIncoming = null;
+    }
+  }
+
+  Future<void> _fetchIncomingDeliveries() async {
+    final routeRevision = _routeRevision;
+    bool isCurrent() => _canRefreshIncoming && routeRevision == _routeRevision;
+    if (!_hasLoadedIncoming) {
+      setState(() {
+        _isLoadingIncoming = true;
+        _incomingError = null;
+      });
+    }
     try {
       final result = await _orderService.fetchReadyForDeliveryOrders();
       final orders = _ordersFrom(result['orders']);
       final count = _countFrom(result['count'], orders.length);
-      if (!mounted || requestId != _incomingRequestId) return;
+      if (!isCurrent()) return;
       setState(() {
         _incomingOrders = orders;
         _incomingCount = count;
+        _hasLoadedIncoming = true;
         _isLoadingIncoming = false;
+        _incomingError = null;
       });
     } catch (error) {
-      if (!mounted || requestId != _incomingRequestId) return;
+      if (!isCurrent() || _hasLoadedIncoming) return;
       setState(() {
-        _incomingOrders = [];
-        _incomingCount = 0;
         _isLoadingIncoming = false;
         _incomingError = _errorMessage(error);
       });
@@ -133,7 +257,8 @@ class _RiderAllDeliveriesScreenState extends State<RiderAllDeliveriesScreen> {
       _createFadeRoute(RiderPickupMapScreen(order: order)),
     );
     if (!mounted) return;
-    await _loadBothTabs();
+    // The route observer refreshes incoming deliveries when the map closes.
+    await (_route == null ? _loadBothTabs() : _loadActiveDeliveries());
     if (!mounted || completed != true) return;
     SnackbarHelper.showSuccess(context, 'Delivery completed successfully.');
   }
@@ -183,7 +308,7 @@ class _RiderAllDeliveriesScreenState extends State<RiderAllDeliveriesScreen> {
       pickupStoreCount: orderShopIds.length,
     );
     _acceptConfirmationOrderIds.remove(orderId);
-    if (!mounted || confirmed != true) return;
+    if (!mounted || !_hasCurrentSession || confirmed != true) return;
     setState(() => _acceptingOrderIds.add(orderId));
 
     try {
@@ -191,7 +316,7 @@ class _RiderAllDeliveriesScreenState extends State<RiderAllDeliveriesScreen> {
         orderId: orderId,
         orderShopIds: orderShopIds,
       );
-      if (!mounted) return;
+      if (!mounted || !_hasCurrentSession) return;
       if (result['success'] == true) {
         final refresh = _loadBothTabs();
         await DeliveryAcceptedDialog.show(context);
@@ -201,6 +326,7 @@ class _RiderAllDeliveriesScreenState extends State<RiderAllDeliveriesScreen> {
           context,
           result['message']?.toString() ?? 'Failed to accept delivery.',
         );
+        if (result['statusCode'] == 409) await _loadIncomingDeliveries();
       }
     } catch (error) {
       if (mounted) {

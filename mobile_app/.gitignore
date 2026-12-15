@@ -46,6 +46,8 @@ migrate_working_dir/
 !/test/price_format_test.dart
 !/test/catalog_search_test.dart
 !/test/search_product_details_test.dart
+!/test/reverb_integration_test.dart
+!/test/nearby_stores_test.dart
 
 # Symbolication related
 app.*.symbols

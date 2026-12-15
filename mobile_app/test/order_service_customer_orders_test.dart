@@ -10,12 +10,33 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   setUp(() {
     dotenv.testLoad(
-        fileInput:
-            'TEST_URL=https://example.test\nSTAGING_URL=https://example.test');
+      fileInput: 'TEST_URL=https://example.test\n'
+          'STAGING_URL=https://example.test\n'
+          'PROD_URL=https://example.test',
+    );
     SharedPreferences.setMockInitialValues({
       'auth_token': 'test-token',
       'user_id': '3',
     });
+  });
+
+  test('rider pickup claim preserves the HTTP conflict status', () async {
+    final client = MockClient((request) async {
+      expect(request.method, 'POST');
+      expect(request.url.path, '/api/orders/203/accept');
+      expect(request.headers['authorization'], 'Bearer test-token');
+      expect(jsonDecode(request.body), {
+        'order_shop_ids': [41, 42]
+      });
+      return http.Response('{"message":"Pickup is no longer available."}', 409);
+    });
+    addTearDown(client.close);
+
+    final result = await OrderService(httpClient: client)
+        .acceptReadyForDeliveryOrder(orderId: '203', orderShopIds: [41, 42]);
+    expect(result['success'], isFalse);
+    expect(result['statusCode'], 409);
+    expect(result['message'], 'Pickup is no longer available.');
   });
 
   test('customer orders retain delivery method with nested fallback', () async {
@@ -108,5 +129,36 @@ void main() {
       deliveryMethodId: 1,
     );
     expect(result['success'], isTrue);
+  });
+
+  test('order creation preserves the maintenance code on an HTTP 200 rejection',
+      () async {
+    final client = MockClient((request) async {
+      expect(request.url.path, '/api/orders/create');
+      return http.Response(
+        jsonEncode({
+          'success': false,
+          'code': 'CHECKOUT_MAINTENANCE',
+          'message': 'Checkout paused',
+        }),
+        200,
+      );
+    });
+    addTearDown(client.close);
+
+    final result = await OrderService(httpClient: client).createOrder(
+      items: [
+        {'cart_id': 42}
+      ],
+      shippingAddress: 'Test address',
+      shippingAddressId: 1,
+      subtotal: 20,
+      shippingFee: 0,
+      totalAmount: 20,
+      deliveryMethodId: 1,
+    );
+    expect(result['success'], isFalse);
+    expect(result['code'], 'CHECKOUT_MAINTENANCE');
+    expect(result['message'], 'Checkout paused');
   });
 }

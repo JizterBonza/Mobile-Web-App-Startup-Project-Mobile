@@ -54,12 +54,55 @@ class FarmsService {
     return _mapFarm(decoded['data'] as Map);
   }
 
-  Future<Map<String, dynamic>> fetchFarmWithListings(dynamic id) async {
-    final path = ApiEndpoints.getFarmListings.replaceAll(
+  Future<Map<String, dynamic>> fetchFarmWithListings(dynamic id) {
+    return fetchFarmListings(id);
+  }
+
+  Future<List<Map<String, dynamic>>> fetchFarmBloodlines(dynamic id) async {
+    final path = ApiEndpoints.getFarmBloodlines.replaceAll(
       '{id}',
       Uri.encodeComponent(id.toString()),
     );
     final response = await _get(Uri.parse(path));
+
+    if (response.statusCode != 200) {
+      throw Exception(
+          'Failed to load farm bloodlines: ${response.statusCode}');
+    }
+
+    final decoded = jsonDecode(response.body);
+    if (decoded is! Map ||
+        decoded['success'] != true ||
+        decoded['data'] is! List) {
+      throw const FormatException('Invalid farm bloodlines response');
+    }
+
+    return (decoded['data'] as List).map((entry) {
+      if (entry is! Map) {
+        throw const FormatException('Invalid farm bloodline');
+      }
+      return {
+        'id': entry['id'],
+        'name': entry['name'],
+        'rate': entry['rate'],
+      };
+    }).toList();
+  }
+
+  Future<Map<String, dynamic>> fetchFarmListings(
+    dynamic id, {
+    dynamic bloodlineId,
+  }) async {
+    final path = ApiEndpoints.getFarmListings.replaceAll(
+      '{id}',
+      Uri.encodeComponent(id.toString()),
+    );
+    final uri = Uri.parse(path).replace(
+      queryParameters: bloodlineId == null
+          ? null
+          : {'bloodline_id': bloodlineId.toString()},
+    );
+    final response = await _get(uri);
 
     if (response.statusCode != 200) {
       throw Exception('Failed to load farm listings: ${response.statusCode}');

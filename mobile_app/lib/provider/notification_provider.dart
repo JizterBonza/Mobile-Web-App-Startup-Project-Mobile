@@ -1,10 +1,23 @@
 import 'package:flutter/material.dart';
 import '../services/notification_service.dart';
+import '../services/api_service.dart';
 import '../models/notificationModel.dart';
 
 /// Provider for managing notifications state with pagination support
 class NotificationProvider with ChangeNotifier {
-  final NotificationService _notificationService = NotificationService();
+  NotificationProvider({NotificationService? notificationService})
+      : _notificationService = notificationService ?? NotificationService();
+
+  final NotificationService _notificationService;
+  final Set<Object> _listOwners = {};
+  int _pageRequest = 0;
+  int _listRevision = 0;
+  bool _refreshingList = false;
+
+  void openList(Object owner) => _listOwners.add(owner);
+  void closeList(Object owner) {
+    if (_listOwners.remove(owner) && _listOwners.isEmpty) _listRevision++;
+  }
 
   List<NotificationModel> _notifications = [];
   bool _isLoading = false;
@@ -39,15 +52,38 @@ class NotificationProvider with ChangeNotifier {
     String? type,
     String? category,
     bool refresh = false,
-  }) async {
-    if (refresh) {
-      _currentPage = 1;
-      _notifications = [];
-    }
+  }) =>
+      _fetchNotifications(type: type, category: category, refresh: refresh);
 
-    _isLoading = true;
-    _error = null;
-    notifyListeners();
+  Future<void> refreshOpenList() => _fetchNotifications(silent: true);
+
+  Future<void> _fetchNotifications({
+    String? type,
+    String? category,
+    bool refresh = false,
+    bool silent = false,
+  }) async {
+    if (silent && _listOwners.isEmpty) return;
+    final revision = ApiService.sessionRevision;
+    final request = ++_pageRequest;
+    final listRevision = _listRevision;
+    bool isCurrent() =>
+        revision == ApiService.sessionRevision && request == _pageRequest;
+    final wasLoading = _isLoading;
+    final wasLoadingMore = _isLoadingMore;
+    var updated = false;
+    _isLoadingMore = false;
+    _refreshingList = true;
+
+    if (!silent) {
+      if (refresh) {
+        _currentPage = 1;
+        _notifications = [];
+      }
+      _isLoading = true;
+      _error = null;
+      notifyListeners();
+    }
 
     try {
       final result = await _notificationService.fetchNotifications(
@@ -55,27 +91,28 @@ class NotificationProvider with ChangeNotifier {
         type: type,
         category: category,
       );
+      if (!isCurrent() || (silent && listRevision != _listRevision)) return;
 
       if (result['success'] == true && result['data'] != null) {
-        final paginatedResponse =
-            result['data'] as NotificationPaginatedResponse;
-        _notifications = paginatedResponse.notifications;
-        _currentPage = paginatedResponse.currentPage;
-        _lastPage = paginatedResponse.lastPage;
-        _total = paginatedResponse.total;
-        _hasMorePages = paginatedResponse.hasMorePages;
+        final page = result['data'] as NotificationPaginatedResponse;
+        _notifications = page.notifications;
+        _currentPage = page.currentPage;
+        _lastPage = page.lastPage;
+        _total = page.total;
+        _hasMorePages = page.hasMorePages;
         _error = null;
-
-        // Update unread count from the fetched notifications
-        _unreadCount = _notifications.where((n) => !n.read).length;
-      } else {
+        updated = true;
+      } else if (!silent || wasLoading) {
         _error = result['message'] ?? 'Failed to fetch notifications';
       }
     } catch (e) {
-      _error = e.toString();
+      if (isCurrent() && (!silent || wasLoading)) _error = e.toString();
     } finally {
-      _isLoading = false;
-      notifyListeners();
+      if (isCurrent()) {
+        _refreshingList = false;
+        _isLoading = false;
+        if (updated || !silent || wasLoading || wasLoadingMore) notifyListeners();
+      }
     }
   }
 
@@ -84,7 +121,11 @@ class NotificationProvider with ChangeNotifier {
     String? type,
     String? category,
   }) async {
-    if (_isLoadingMore || !_hasMorePages) return;
+    if (_refreshingList || _isLoadingMore || !_hasMorePages) return;
+    final revision = ApiService.sessionRevision;
+    final request = _pageRequest;
+    bool isCurrent() =>
+        revision == ApiService.sessionRevision && request == _pageRequest;
 
     _isLoadingMore = true;
     notifyListeners();
@@ -97,6 +138,7 @@ class NotificationProvider with ChangeNotifier {
         category: category,
       );
 
+      if (!isCurrent()) return;
       if (result['success'] == true && result['data'] != null) {
         final paginatedResponse =
             result['data'] as NotificationPaginatedResponse;
@@ -107,55 +149,65 @@ class NotificationProvider with ChangeNotifier {
         _hasMorePages = paginatedResponse.hasMorePages;
       }
     } catch (e) {
-      print('Error loading more notifications: $e');
+      debugPrint('Error loading more notifications: $e');
     } finally {
-      _isLoadingMore = false;
-      notifyListeners();
+      if (isCurrent()) {
+        _isLoadingMore = false;
+        notifyListeners();
+      }
     }
   }
 
   /// Fetch unread count from API
-  Future<void> fetchUnreadCount() async {
+  Future<int?> fetchUnreadCount() async {
+    final revision = ApiService.sessionRevision;
     try {
       final result = await _notificationService.getUnreadCount();
-      if (result['success'] == true) {
+      if (revision == ApiService.sessionRevision && result['success'] == true) {
         _unreadCount = result['data'] as int? ?? 0;
         notifyListeners();
+        return _unreadCount;
       }
     } catch (e) {
-      print('Error fetching unread count: $e');
+      debugPrint('Error fetching notification unread count');
     }
+    return null;
   }
 
   /// Mark a single notification as read
   Future<bool> markAsRead(int notificationId) async {
+    final revision = ApiService.sessionRevision;
     try {
       final result = await _notificationService.markAsRead(notificationId);
+      if (revision != ApiService.sessionRevision) return false;
 
       if (result['success'] == true) {
         // Update local state
         final index = _notifications.indexWhere((n) => n.id == notificationId);
         if (index != -1) {
-          _notifications[index] = _notifications[index].copyWith(
+          final previous = _notifications[index];
+          _notifications[index] = previous.copyWith(
             read: true,
             readAt: DateTime.now().toUtc(),
           );
-          _unreadCount = _notifications.where((n) => !n.read).length;
+          if (!previous.read && _unreadCount > 0) _unreadCount--;
           notifyListeners();
         }
         return true;
       }
       return false;
     } catch (e) {
-      print('Error marking notification as read: $e');
+      debugPrint('Error marking notification as read: $e');
       return false;
     }
   }
 
   /// Mark all notifications as read
   Future<bool> markAllAsRead() async {
+    final revision = ApiService.sessionRevision;
     try {
       final result = await _notificationService.markAllAsRead();
+      if (revision != ApiService.sessionRevision) return false;
 
       if (result['success'] == true) {
         // Update local state
@@ -168,20 +220,18 @@ class NotificationProvider with ChangeNotifier {
       }
       return false;
     } catch (e) {
-      print('Error marking all notifications as read: $e');
+      debugPrint('Error marking all notifications as read: $e');
       return false;
     }
   }
 
   /// Delete a single notification
   Future<bool> deleteNotification(int notificationId) async {
-    // Store for potential rollback
-    final deletedNotification = _notifications.firstWhere(
-      (n) => n.id == notificationId,
-      orElse: () => throw Exception('Notification not found'),
-    );
-    final deletedIndex =
-        _notifications.indexWhere((n) => n.id == notificationId);
+    final revision = ApiService.sessionRevision;
+    final pageRequest = _pageRequest;
+    final deletedIndex = _notifications.indexWhere((n) => n.id == notificationId);
+    if (deletedIndex == -1) return false;
+    final deletedNotification = _notifications[deletedIndex];
 
     // Optimistic update
     _notifications.removeWhere((n) => n.id == notificationId);
@@ -194,10 +244,15 @@ class NotificationProvider with ChangeNotifier {
     try {
       final result =
           await _notificationService.deleteNotification(notificationId);
+      if (revision != ApiService.sessionRevision) return false;
 
       if (result['success'] != true) {
+        if (pageRequest != _pageRequest) return false;
         // Rollback on failure
-        _notifications.insert(deletedIndex, deletedNotification);
+        _notifications.insert(
+          deletedIndex.clamp(0, _notifications.length),
+          deletedNotification,
+        );
         _total += 1;
         if (!deletedNotification.read) {
           _unreadCount += 1;
@@ -207,20 +262,28 @@ class NotificationProvider with ChangeNotifier {
       }
       return true;
     } catch (e) {
+      if (revision != ApiService.sessionRevision || pageRequest != _pageRequest) {
+        return false;
+      }
       // Rollback on error
-      _notifications.insert(deletedIndex, deletedNotification);
+      _notifications.insert(
+          deletedIndex.clamp(0, _notifications.length),
+          deletedNotification,
+        );
       _total += 1;
       if (!deletedNotification.read) {
         _unreadCount += 1;
       }
       notifyListeners();
-      print('Error deleting notification: $e');
+      debugPrint('Error deleting notification: $e');
       return false;
     }
   }
 
   /// Clear all read notifications
   Future<bool> clearReadNotifications() async {
+    final revision = ApiService.sessionRevision;
+    final pageRequest = _pageRequest;
     // Store for potential rollback
     final readNotifications = _notifications.where((n) => n.read).toList();
 
@@ -231,8 +294,10 @@ class NotificationProvider with ChangeNotifier {
 
     try {
       final result = await _notificationService.clearReadNotifications();
+      if (revision != ApiService.sessionRevision) return false;
 
       if (result['success'] != true) {
+        if (pageRequest != _pageRequest) return false;
         // Rollback on failure
         _notifications.addAll(readNotifications);
         _notifications.sort((a, b) => b.createdAt.compareTo(a.createdAt));
@@ -242,18 +307,25 @@ class NotificationProvider with ChangeNotifier {
       }
       return true;
     } catch (e) {
+      if (revision != ApiService.sessionRevision || pageRequest != _pageRequest) {
+        return false;
+      }
       // Rollback on error
       _notifications.addAll(readNotifications);
       _notifications.sort((a, b) => b.createdAt.compareTo(a.createdAt));
       _total = _notifications.length;
       notifyListeners();
-      print('Error clearing read notifications: $e');
+      debugPrint('Error clearing read notifications: $e');
       return false;
     }
   }
 
   /// Clear all cached notifications
   void clearCache() {
+    _pageRequest++;
+    _refreshingList = false;
+    _isLoading = false;
+    _isLoadingMore = false;
     _notifications = [];
     _currentPage = 1;
     _lastPage = 1;
@@ -262,6 +334,13 @@ class NotificationProvider with ChangeNotifier {
     _unreadCount = 0;
     _error = null;
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _pageRequest++;
+    _listOwners.clear();
+    super.dispose();
   }
 
   /// Get notification by ID

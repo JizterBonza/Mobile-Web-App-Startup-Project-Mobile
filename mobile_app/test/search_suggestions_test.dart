@@ -76,7 +76,7 @@ void main() {
     final list = find.descendant(
         of: find.byKey(_dropdown), matching: find.byType(ListView));
     expect(
-        tester.widget<ListView>(list).childrenDelegate.estimatedChildCount, 21);
+        tester.widget<ListView>(list).childrenDelegate.estimatedChildCount, 28);
     for (final type in SearchResultType.values) {
       final last = find.byKey(ValueKey('search-suggestion-${type.name}-5'));
       await tester.scrollUntilVisible(last, 150,

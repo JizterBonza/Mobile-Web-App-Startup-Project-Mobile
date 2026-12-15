@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 import 'constants/constants.dart';
 import 'services/api_service.dart';
+import 'services/rider_orders_realtime.dart';
 import 'services/session_client.dart';
 import 'utils/session_guard.dart';
 import 'screens/common/loginScreen.dart';
@@ -17,6 +18,7 @@ import 'package:hive_flutter/hive_flutter.dart';
 import 'provider/provider.dart';
 import 'models/order_status.dart';
 import 'widgets/app_update_gate.dart';
+import 'widgets/session_realtime.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
@@ -90,9 +92,12 @@ class MyApp extends StatelessWidget {
       ],
       child: MaterialApp(
         navigatorKey: navigatorKey,
-        builder: (context, child) => AppUpdateGate(
-          navigatorKey: navigatorKey,
-          child: child ?? const SizedBox.shrink(),
+        navigatorObservers: [riderOrdersRouteObserver],
+        builder: (context, child) => SessionRealtime(
+          child: AppUpdateGate(
+            navigatorKey: navigatorKey,
+            child: child ?? const SizedBox.shrink(),
+          ),
         ),
         debugShowCheckedModeBanner: false,
         title: 'AgrifyConnect App',

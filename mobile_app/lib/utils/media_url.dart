@@ -25,7 +25,10 @@ String? resolveShopMediaUrl(dynamic raw) {
   if (!normalized.startsWith('/storage/')) {
     normalized = '/storage$normalized';
   }
-  return resolveMediaUrl(normalized);
+  final base = Url.getUrl()
+      .replaceFirst(RegExp(r'/+$'), '')
+      .replaceFirst(RegExp(r'/api$'), '');
+  return '$base$normalized';
 }
 
 /// Resolves [item_images] from API responses (string, list, or map entry).

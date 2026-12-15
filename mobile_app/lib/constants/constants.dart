@@ -1,11 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 
-import '../utils/url.dart';
-
 /// App configuration constants
 class AppConfig {
   AppConfig._();
+
+  static const checkoutMaintenanceCode = 'CHECKOUT_MAINTENANCE';
+
+  // Initial straight-line discovery radius pending product review.
+  static const double nearbyAgrivetRadiusKm = 25.0;
 
   /// Get the Google Maps API key from environment variables
   static String get googleMapsApiKey {
@@ -35,36 +38,11 @@ class AppConfig {
     return id;
   }
 
-  /// Public Reverb app key (not REVERB_APP_SECRET).
-  static String get reverbAppKey => dotenv.env['REVERB_APP_KEY']?.trim() ?? '';
-
-  static Uri? get _apiUri => Uri.tryParse(Url.getUrl());
-
-  /// Defaults to the active API host so the socket and
-  /// `/broadcasting/auth` always hit the same backend.
-  static String get reverbHost {
-    final host = dotenv.env['REVERB_HOST']?.trim();
-    if (host != null && host.isNotEmpty) return host;
-    return _apiUri?.host ?? '';
-  }
-
-  static String get reverbWsScheme {
-    final override = dotenv.env['REVERB_SCHEME']?.trim().toLowerCase();
-    final raw = (override != null && override.isNotEmpty)
-        ? override
-        : (_apiUri?.scheme.toLowerCase() ?? 'https');
-    if (raw == 'ws' || raw == 'wss') return raw;
-    if (raw == 'https') return 'wss';
-    return 'ws';
-  }
-
-  static int get reverbPort {
-    final raw = dotenv.env['REVERB_PORT']?.trim();
-    if (raw != null && raw.isNotEmpty) {
-      return int.tryParse(raw) ?? (reverbWsScheme == 'wss' ? 443 : 8080);
-    }
-    return reverbWsScheme == 'wss' ? 443 : 8080;
-  }
+  static const reverbAppKey = 'lzq8t2nyv6c1sser1pai';
+  static const reverbHost = 'ws-klasmeyt.agrify-connect.com';
+  static const reverbWsScheme = 'wss';
+  static const reverbPort = 443;
+  static const reverbOrigin = 'https://klasmeyt.agrify-connect.com';
 }
 
 class AppColors {
