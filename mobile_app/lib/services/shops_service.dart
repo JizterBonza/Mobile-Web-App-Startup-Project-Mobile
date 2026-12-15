@@ -8,6 +8,29 @@ import '../utils/gamefowl_item.dart';
 import '../utils/media_url.dart';
 import '../services/api_service.dart';
 
+class NearbyShopsValidationException implements Exception {
+  const NearbyShopsValidationException(this.errors);
+
+  final Map<String, List<String>> errors;
+
+  factory NearbyShopsValidationException.fromResponse(String responseBody) {
+    try {
+      final body = jsonDecode(responseBody);
+      final errors = body is Map ? body['errors'] : null;
+      if (errors is Map<String, dynamic>) {
+        return NearbyShopsValidationException({
+          for (final entry in errors.entries)
+            if (entry.value is List)
+              entry.key: (entry.value as List).whereType<String>().toList(),
+        });
+      }
+    } on FormatException {
+      // The HTTP status still identifies a validation error.
+    }
+    return const NearbyShopsValidationException({});
+  }
+}
+
 /// Service for managing shops/stores with API fetching
 class ShopsService extends ApiService {
   Map<String, dynamic> _mapShop(Map shop) {
@@ -20,6 +43,7 @@ class ShopsService extends ApiService {
       "shop_address": shop['shop_address'],
       "shop_lat": shop['shop_lat'],
       "shop_long": shop['shop_long'],
+      if (shop.containsKey('distance_km')) "distance_km": shop['distance_km'],
       "contact_number": shop['contact_number'],
       "shop_logo": resolveShopMediaUrl(shop['logo_url']),
       "shop_banner": resolveShopMediaUrl(shop['banner_url']),
@@ -153,6 +177,50 @@ class ShopsService extends ApiService {
   /// Note: Caching handled by ShopsProvider
   Future<List<Map<String, dynamic>>> fetchShops({int? limit}) async {
     return await _fetchShopsFromAPI(limit: limit);
+  }
+
+  Future<List<Map<String, dynamic>>> fetchNearbyShops({
+    required double latitude,
+    required double longitude,
+    double? radiusKm,
+    int? limit,
+  }) async {
+    final errors = <String, List<String>>{
+      if (!latitude.isFinite || latitude < -90 || latitude > 90)
+        'lat': ['Latitude must be between -90 and 90.'],
+      if (!longitude.isFinite || longitude < -180 || longitude > 180)
+        'long': ['Longitude must be between -180 and 180.'],
+      if (radiusKm != null &&
+          (!radiusKm.isFinite || radiusKm < 0.1 || radiusKm > 500))
+        'radius_km': ['Radius must be between 0.1 and 500 km.'],
+      if (limit != null && (limit < 1 || limit > 50))
+        'limit': ['Limit must be between 1 and 50.'],
+    };
+    if (errors.isNotEmpty) throw NearbyShopsValidationException(errors);
+
+    final uri = Uri.parse(ApiEndpoints.getNearbyShops).replace(
+      queryParameters: {
+        'lat': latitude.toString(),
+        'long': longitude.toString(),
+        if (radiusKm != null) 'radius_km': radiusKm.toString(),
+        if (limit != null) 'limit': limit.toString(),
+      },
+    );
+    final response = await http.get(
+      uri,
+      headers: {'Accept': 'application/json'},
+    ).timeout(const Duration(seconds: 10));
+    if (response.statusCode == 422) {
+      throw NearbyShopsValidationException.fromResponse(response.body);
+    }
+    if (response.statusCode != 200) {
+      throw Exception('Failed to load nearby shops: ${response.statusCode}');
+    }
+    final body = jsonDecode(utf8.decode(response.bodyBytes));
+    if (body is! Map || body['success'] != true || body['data'] is! List) {
+      throw const FormatException('Invalid nearby shops response');
+    }
+    return (body['data'] as List).map((shop) => _mapShop(shop as Map)).toList();
   }
 
   /// Fetch shop details by ID

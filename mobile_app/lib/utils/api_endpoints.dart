@@ -35,7 +35,6 @@ class ApiEndpoints {
   static String get getSearchItem => '$baseUrl/api/search';
   static String get getItemsByCategory => '$baseUrl/api/items';
   static String get getItemsOnSale => '$baseUrl/api/items/on-sale';
-  
 
   // Order endpoints
   static String get createOrder => '$baseUrl/api/orders/create';
@@ -78,10 +77,15 @@ class ApiEndpoints {
       '$baseUrl/api/addresses/{id}/set-default';
 
   // Shop endpoints
-  static String get getShops => '$baseUrl/api/shops';
-  static String get getShopById => '$baseUrl/api/shops/{id}';
-  static String get getShopItems => '$baseUrl/api/shops/{id}/items';
-  static String get getShopReviews => '$baseUrl/api/shops/{id}/reviews';
+  static String get getShops {
+    final base = baseUrl.replaceFirst(RegExp(r'/+$'), '');
+    return base.endsWith('/api') ? '$base/shops' : '$base/api/shops';
+  }
+
+  static String get getNearbyShops => '$getShops/nearby';
+  static String get getShopById => '$getShops/{id}';
+  static String get getShopItems => '$getShopById/items';
+  static String get getShopReviews => '$getShopById/reviews';
   static String get checkZoneCoverage =>
       '$baseUrl/api/shops/check-zone-coverage';
 
@@ -103,6 +107,7 @@ class ApiEndpoints {
   static String get getFarms => '$baseUrl/api/farms';
   static String get getFarmById => '$baseUrl/api/farms/{id}';
   static String get getFarmListings => '$baseUrl/api/farms/{id}/listings';
+  static String get getFarmBloodlines => '$baseUrl/api/farms/{id}/bloodlines';
   static String get getFarmGamefowlListing =>
       '$baseUrl/api/farm-gamefowl-listings/{id}';
 
@@ -171,5 +176,4 @@ class ApiEndpoints {
   static String get getLatestAppRelease => '$baseUrl/api/app-releases/latest';
   static String get downloadAppRelease =>
       '$baseUrl/api/app-releases/{release}/download';
-      
 }

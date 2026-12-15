@@ -29,6 +29,13 @@ Map<String, dynamic> groupedPayload() => {
             'image': 'shops/kelso-agrivet-logo.jpg'
           }
         ],
+        'farms': [
+          {
+            'farm_id': 4,
+            'name': 'Greenfield Farm',
+            'image': 'farms/greenfield-logo.png'
+          }
+        ],
         'gamefowl': [
           {
             'listing_id': 42,
@@ -48,7 +55,7 @@ Map<String, dynamic> groupedPayload() => {
           },
         ],
       },
-      'count': {'items': 11, 'shops': 1, 'gamefowl': 2},
+      'count': {'items': 11, 'shops': 1, 'farms': 1, 'gamefowl': 2},
     };
 
 class _PendingSearch extends ItemsService {
@@ -72,7 +79,7 @@ void main() {
   test('parses grouped summaries, IDs, prices, bundles, query and counts', () {
     final result = CatalogSearchResponse.fromJson(groupedPayload());
     expect(result.query, 'kelso');
-    expect(result.count, {'items': 11, 'shops': 1, 'gamefowl': 2});
+    expect(result.count, {'items': 11, 'shops': 1, 'farms': 1, 'gamefowl': 2});
     expect(result.items.single.type, SearchResultType.product);
     expect(result.items.single.name, 'Kelso Gamefowl Feed');
     expect(result.items.single.price, 850);
@@ -82,6 +89,12 @@ void main() {
     expect(result.itemData.single.containsKey('item_quantity'), isFalse);
     expect(result.shops.single.type, SearchResultType.shop);
     expect(result.shops.single.price, isNull);
+    expect(result.farms.single.type, SearchResultType.farm);
+    expect(result.farms.single.id, '4');
+    expect(result.farms.single.name, 'Greenfield Farm');
+    expect(result.farms.single.price, isNull);
+    expect(result.farms.single.imageUrl,
+        'https://example.test/storage/farms/greenfield-logo.png');
     expect(result.gamefowl.first.farmId, 7);
     expect(result.gamefowl.first.isBundle, isFalse);
     expect(result.gamefowl.last.isBundle, isTrue);

@@ -1,9 +1,14 @@
 import 'dart:async';
 
+import 'package:agriconnect/provider/provider.dart';
 import 'package:agriconnect/screens/rider/riderAllDeliveriesScreen.dart';
+import 'package:agriconnect/screens/rider/riderDashboardScreen.dart';
 import 'package:agriconnect/services/order_service.dart';
+import 'package:agriconnect/services/rider_orders_realtime.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakeOrderService extends OrderService {
   Map<String, dynamic> activeResult = {
@@ -58,6 +63,21 @@ class _FakeOrderService extends OrderService {
   }
 }
 
+class _DashboardOrdersProvider extends OrdersProvider {
+  @override
+  Future<void> fetchRiderOrders({String? status, bool useCache = true}) async {}
+}
+
+class _DashboardOrderStatusProvider extends OrderStatusProvider {
+  @override
+  Future<void> initialize() async {}
+}
+
+class _DashboardBadgeProvider extends BadgeProvider {
+  @override
+  Future<void> fetchBadges() async {}
+}
+
 Map<String, dynamic> _activeOrder({int id = 105}) {
   return {
     'order_id': id,
@@ -92,21 +112,91 @@ Map<String, dynamic> _incomingOrder({int id = 203}) {
 
 Future<void> _pumpScreen(
   WidgetTester tester,
-  _FakeOrderService service,
-) async {
+  _FakeOrderService service, {
+  RiderOrdersRealtime? realtime,
+}) async {
   tester.view.physicalSize = const Size(390, 844);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
+  final app = MaterialApp(
+    navigatorObservers: [if (realtime != null) riderOrdersRouteObserver],
+    home: RiderAllDeliveriesScreen(orderService: service),
+  );
   await tester.pumpWidget(
-    MaterialApp(
-      home: RiderAllDeliveriesScreen(orderService: service),
-    ),
+    realtime == null
+        ? app
+        : Provider<RiderOrdersRealtime>.value(value: realtime, child: app),
   );
   await tester.pump();
 }
 
 void main() {
+  testWidgets('Rider Home shows incoming orders after a live update',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final realtime = RiderOrdersRealtime();
+    final service = _FakeOrderService();
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        Provider<RiderOrdersRealtime>.value(value: realtime),
+        ChangeNotifierProvider<OrdersProvider>(
+          create: (_) => _DashboardOrdersProvider(),
+        ),
+        ChangeNotifierProvider<OrderStatusProvider>(
+          create: (_) => _DashboardOrderStatusProvider(),
+        ),
+        ChangeNotifierProvider<BadgeProvider>(
+          create: (_) => _DashboardBadgeProvider(),
+        ),
+      ],
+      child: MaterialApp(
+        navigatorObservers: [riderOrdersRouteObserver],
+        home: RiderDashboardScreen(orderService: service),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('ORD-20313'), findsNothing);
+    expect(service.incomingCalls, 1);
+
+    final pending = Completer<Map<String, dynamic>>();
+    service.incomingCompleter = pending;
+    final listener = realtime.listener!;
+    listener();
+    listener();
+    expect(service.incomingCalls, 2);
+    service.incomingCompleter = null;
+    service.incomingResult = {
+      'orders': [_incomingOrder()],
+      'count': 1
+    };
+    pending.complete({'orders': [], 'count': 0});
+    await tester.pumpAndSettle();
+    expect(service.incomingCalls, 3);
+    expect(find.text('ORD-20313'), findsOneWidget);
+
+    final navigator =
+        Navigator.of(tester.element(find.byType(RiderDashboardScreen)));
+    unawaited(navigator.push<void>(MaterialPageRoute(
+      builder: (_) => RiderAllDeliveriesScreen(orderService: service),
+    )));
+    await tester.pumpAndSettle();
+    expect(realtime.listener, isNot(same(listener)));
+    service.incomingResult = {'orders': [], 'count': 0};
+
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(realtime.listener, isNotNull);
+    expect(service.incomingCalls, 5);
+    expect(find.text('ORD-20313'), findsNothing);
+
+    // Let the dashboard's startup connectivity check time out in the test.
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpWidget(const SizedBox());
+    expect(realtime.listener, isNull);
+  });
+
   testWidgets('loads both counts and defaults to the active vertical list', (
     tester,
   ) async {
@@ -280,6 +370,117 @@ void main() {
 
     expect(service.activeCalls, 2);
     expect(service.incomingCalls, 2);
+  });
+
+  testWidgets('realtime bursts update both tabs without overlapping fetches',
+      (tester) async {
+    final realtime = RiderOrdersRealtime();
+    final service = _FakeOrderService();
+    await _pumpScreen(tester, service, realtime: realtime);
+    final listener = realtime.listener!;
+    final pending = Completer<Map<String, dynamic>>();
+    service.incomingCompleter = pending;
+
+    listener();
+    listener();
+    await tester.pump(const Duration(milliseconds: 199));
+    expect(service.incomingCalls, 1);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(service.incomingCalls, 2);
+
+    listener();
+    listener();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(service.incomingCalls, 2);
+    service.incomingCompleter = null;
+    service.incomingResult = {
+      'orders': [_incomingOrder()],
+      'count': 3
+    };
+    pending.complete({'orders': [], 'count': 0});
+    await tester.pumpAndSettle();
+    expect(service.incomingCalls, 3);
+    expect(service.activeCalls, 1);
+    final badge = find.descendant(
+      of: find.byKey(const ValueKey('incoming-delivery-tab-count')),
+      matching: find.text('3'),
+    );
+    expect(badge, findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('incoming-delivery-tab')));
+    await tester.pumpAndSettle();
+    expect(realtime.listener, same(listener));
+    expect(find.text('ORD-20313'), findsOneWidget);
+
+    service.incomingError = StateError('Temporary API outage');
+    listener();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('ORD-20313'), findsOneWidget);
+    expect(badge, findsOneWidget);
+    await tester.pump(const Duration(seconds: 6));
+    expect(service.incomingCalls, 4);
+    await tester.pumpWidget(const SizedBox());
+    expect(realtime.listener, isNull);
+  });
+
+  testWidgets('covering All Delivery cancels refresh and returning refetches',
+      (tester) async {
+    final realtime = RiderOrdersRealtime();
+    final service = _FakeOrderService();
+    await _pumpScreen(tester, service, realtime: realtime);
+    final navigator = Navigator.of(
+      tester.element(find.byType(RiderAllDeliveriesScreen)),
+    );
+    realtime.listener!();
+    unawaited(navigator.push<void>(MaterialPageRoute(
+      builder: (_) => const Scaffold(body: Text('Other page')),
+    )));
+    await tester.pumpAndSettle();
+    expect(realtime.listener, isNull);
+    expect(service.incomingCalls, 1);
+
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(realtime.listener, isNotNull);
+    expect(service.incomingCalls, 2);
+    await tester.pumpWidget(const SizedBox());
+    expect(realtime.listener, isNull);
+  });
+
+  testWidgets('claim conflict refreshes and removes the stale pickup',
+      (tester) async {
+    final realtime = RiderOrdersRealtime();
+    final service = _FakeOrderService()
+      ..incomingResult = {
+        'orders': [_incomingOrder()],
+        'count': 1
+      }
+      ..acceptCompleter = Completer<Map<String, dynamic>>();
+    await _pumpScreen(tester, service, realtime: realtime);
+    final listener = realtime.listener;
+    await tester.tap(find.byKey(const ValueKey('incoming-delivery-tab')));
+    await tester.pumpAndSettle();
+    await tester
+        .tap(find.byKey(const ValueKey('incoming-delivery-accept-203')));
+    await tester.pumpAndSettle();
+    expect(realtime.listener, same(listener));
+    await tester.tap(
+      find.byKey(const ValueKey('delivery-acceptance-accept-button')),
+    );
+    await tester.pump();
+
+    service.incomingResult = {'orders': [], 'count': 0};
+    service.acceptCompleter!.complete({
+      'success': false,
+      'statusCode': 409,
+      'message': 'Pickup is no longer available.',
+    });
+    await tester.pumpAndSettle();
+    expect(service.incomingCalls, 2);
+    expect(service.activeCalls, 1);
+    expect(find.text('No incoming deliveries'), findsOneWidget);
+    expect(find.text('Pickup is no longer available.'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets('Continue passes the selected order and refreshes on return', (

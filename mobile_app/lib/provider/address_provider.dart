@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../models/addressModel.dart';
 import '../services/address_service.dart';
+import '../services/api_service.dart';
 
 /// Provider for managing address state and caching
 class AddressProvider with ChangeNotifier {
@@ -12,6 +13,7 @@ class AddressProvider with ChangeNotifier {
   bool _isLoading = false;
   String? _error;
   bool _fromCache = false;
+  int _addressRequest = 0;
 
   // Getters
   List<AddressModel> get addresses => _addresses;
@@ -25,12 +27,17 @@ class AddressProvider with ChangeNotifier {
 
   /// Fetch addresses from API, falls back to cache if API fails
   Future<void> fetchAddresses({bool useCache = true}) async {
+    final revision = ApiService.sessionRevision;
+    final request = ++_addressRequest;
+    bool isCurrent() =>
+        revision == ApiService.sessionRevision && request == _addressRequest;
     _isLoading = true;
     _error = null;
     notifyListeners();
 
     try {
       final addresses = await _addressService.fetchAddresses();
+      if (!isCurrent()) return;
 
       if (addresses.isNotEmpty || _addresses.isEmpty) {
         _addresses = addresses;
@@ -40,12 +47,13 @@ class AddressProvider with ChangeNotifier {
         // Update default address
         _updateDefaultAddress();
 
-        // If no address is selected, select the default one
-        if (_selectedAddress == null && _defaultAddress != null) {
-          _selectedAddress = _defaultAddress;
-        }
+        final selectedId = _selectedAddress?.id;
+        _selectedAddress =
+            (selectedId == null ? null : getAddressById(selectedId)) ??
+                _defaultAddress;
       }
     } catch (e) {
+      if (!isCurrent()) return;
       if (useCache && _addresses.isNotEmpty) {
         // Use cached data if available
         _fromCache = true;
@@ -58,8 +66,10 @@ class AddressProvider with ChangeNotifier {
         }
       }
     } finally {
-      _isLoading = false;
-      notifyListeners();
+      if (request == _addressRequest) {
+        _isLoading = false;
+        if (isCurrent()) notifyListeners();
+      }
     }
   }
 
@@ -298,6 +308,8 @@ class AddressProvider with ChangeNotifier {
 
   /// Clear address cache
   void clearCache() {
+    ++_addressRequest;
+    _isLoading = false;
     _addresses = [];
     _selectedAddress = null;
     _defaultAddress = null;

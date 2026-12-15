@@ -8,19 +8,42 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _FakeFarmsService extends FarmsService {
-  _FakeFarmsService(this.responses, {this.detailResponses = const []});
+  _FakeFarmsService(
+    this.responses, {
+    this.detailResponses = const [],
+    this.bloodlines = const [],
+    this.filteredListings = const [],
+  });
 
   final List<Future<Map<String, dynamic>> Function()> responses;
   final List<Future<Map<String, dynamic>> Function()> detailResponses;
+  final List<Map<String, dynamic>> bloodlines;
+  final List<Future<Map<String, dynamic>> Function(dynamic bloodlineId)>
+      filteredListings;
   int calls = 0;
   int detailCalls = 0;
+  int filteredCalls = 0;
   dynamic lastId;
   dynamic lastListingId;
+  dynamic lastBloodlineId;
 
   @override
   Future<Map<String, dynamic>> fetchFarmWithListings(dynamic id) {
     lastId = id;
     return responses[calls++]();
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> fetchFarmBloodlines(dynamic id) async =>
+      bloodlines;
+
+  @override
+  Future<Map<String, dynamic>> fetchFarmListings(
+    dynamic id, {
+    dynamic bloodlineId,
+  }) {
+    lastBloodlineId = bloodlineId;
+    return filteredListings[filteredCalls++](bloodlineId);
   }
 
   @override
@@ -81,16 +104,10 @@ void main() {
     expect(find.text('Retry'), findsNothing);
     expect(find.text('Gamefowl'), findsOneWidget);
     expect(find.text('Reviews'), findsOneWidget);
-    expect(find.text('Best Seller'), findsOneWidget);
+    expect(find.text('Best Seller'), findsNothing);
+    expect(find.text('One way / Pure'), findsNothing);
     expect(find.text('No gamefowl available'), findsOneWidget);
     expect(find.text('View All'), findsNothing);
-
-    await tester.tap(find.text('One way / Pure'));
-    await tester.pump();
-    expect(
-      tester.widget<Text>(find.text('One way / Pure')).style?.fontWeight,
-      FontWeight.w600,
-    );
 
     await tester.tap(find.text('Reviews'));
     await tester.pump();
@@ -162,9 +179,7 @@ void main() {
     expect(service.calls, 2);
   });
 
-  testWidgets(
-      'shows listings under every visual type chip and keeps reviews empty',
-      (tester) async {
+  testWidgets('shows listings and keeps reviews empty', (tester) async {
     final service = _FakeFarmsService([
       () async => {
             'id': 7,
@@ -192,12 +207,103 @@ void main() {
     expect(find.text('Sample Rooster'), findsOneWidget);
     expect(find.text('2'), findsOneWidget);
     expect(find.text('No gamefowl available'), findsNothing);
-    await tester.tap(find.text('One way / Pure'));
-    await tester.pump();
-    expect(find.text('Sample Rooster'), findsOneWidget);
+    expect(find.text('One way / Pure'), findsNothing);
     await tester.tap(find.text('Reviews'));
     await tester.pump();
     expect(find.text('No reviews yet'), findsOneWidget);
+  });
+
+  testWidgets('bloodline chips load related birds and All restores the grid',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+    final kelso = Completer<Map<String, dynamic>>();
+    final service = _FakeFarmsService(
+      [
+        () async => {
+              'id': 7,
+              'name': 'Hill Farm',
+              'listings': [
+                {'id': 1, 'name': 'Kelso Rooster', 'price': 2500},
+                {'id': 2, 'name': 'Sweater Hen', 'price': 3000},
+              ],
+            },
+      ],
+      bloodlines: const [
+        {'id': 1, 'name': 'Kelso', 'rate': '12.50'},
+        {'id': 4, 'name': 'Sweater', 'rate': null},
+      ],
+      filteredListings: [
+        (_) => kelso.future,
+        (_) async => {
+              'id': 7,
+              'listings': [
+                {'id': 1, 'name': 'Kelso Rooster', 'price': 2500},
+                {'id': 2, 'name': 'Sweater Hen', 'price': 3000},
+              ],
+            },
+        (_) async => {'id': 7, 'listings': []},
+      ],
+    );
+    await tester.pumpWidget(MaterialApp(
+      home: FarmDetailsScreen(farmId: 7, farmsService: service),
+    ));
+    await tester.pump();
+
+    expect(find.text('All'), findsOneWidget);
+    expect(find.text('Kelso'), findsOneWidget);
+    expect(find.text('Sweater'), findsOneWidget);
+    expect(find.text('12.50'), findsNothing);
+    expect(
+      tester.widget<Text>(find.text('All')).style?.fontWeight,
+      FontWeight.w600,
+    );
+    expect(find.text('Kelso Rooster'), findsOneWidget);
+    expect(find.text('Sweater Hen'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Kelso'));
+    await tester.tap(find.text('Kelso'));
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.text('Kelso Rooster'), findsNothing);
+
+    kelso.complete({
+      'id': 7,
+      'listings': [
+        {'id': 1, 'name': 'Kelso Rooster', 'price': 2500},
+      ],
+    });
+    await tester.pump();
+    expect(service.lastBloodlineId, 1);
+    expect(find.text('Kelso Rooster'), findsOneWidget);
+    expect(find.text('Sweater Hen'), findsNothing);
+    expect(find.text('1 item'), findsOneWidget);
+    expect(
+      tester.widget<Text>(find.text('Kelso')).style?.fontWeight,
+      FontWeight.w600,
+    );
+
+    await tester.tap(find.text('All'));
+    await tester.pump();
+    await tester.pump();
+    expect(service.lastBloodlineId, isNull);
+    expect(find.text('Kelso Rooster'), findsOneWidget);
+    expect(find.text('Sweater Hen'), findsOneWidget);
+    expect(
+      tester.widget<Text>(find.text('All')).style?.fontWeight,
+      FontWeight.w600,
+    );
+
+    await tester.tap(find.text('Sweater'));
+    await tester.pump();
+    await tester.pump();
+    expect(service.lastBloodlineId, 4);
+    expect(find.text('No gamefowl in this bloodline'), findsOneWidget);
+    expect(find.text('Kelso Rooster'), findsNothing);
   });
 
   testWidgets('card opens listing detail and renders the API fields',

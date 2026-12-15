@@ -12,9 +12,11 @@ class AddressService {
 
   /// Fetch addresses from API for a user
   Future<List<AddressModel>> fetchAddresses() async {
+    final revision = ApiService.sessionRevision;
     try {
       final token = await ApiService.getToken();
       final userId = await ApiService.getUserId();
+      if (revision != ApiService.sessionRevision) return [];
 
       if (token == null || token.isEmpty) {
         throw Exception('Authentication required');
@@ -52,13 +54,14 @@ class AddressService {
             .toList();
 
         // Cache addresses locally
-        await _cacheAddresses(addresses);
+        await _cacheAddresses(addresses, revision);
 
         return addresses;
       } else {
         throw Exception('Failed to fetch addresses: ${response.statusCode}');
       }
     } catch (e) {
+      if (revision != ApiService.sessionRevision) return [];
       print('Error fetching addresses: $e');
       // Try to return cached addresses on error
       return await getCachedAddresses();
@@ -286,9 +289,11 @@ class AddressService {
   }
 
   /// Cache addresses locally
-  Future<void> _cacheAddresses(List<AddressModel> addresses) async {
+  Future<void> _cacheAddresses(
+      List<AddressModel> addresses, int revision) async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      if (revision != ApiService.sessionRevision) return;
       final addressesJson = addresses.map((a) => a.toJson()).toList();
       await prefs.setString(_addressesKey, jsonEncode(addressesJson));
     } catch (e) {

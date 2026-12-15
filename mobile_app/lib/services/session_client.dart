@@ -21,35 +21,41 @@ class SessionClient extends http.BaseClient {
   ];
 
   @override
-  Future<http.StreamedResponse> send(http.BaseRequest request) {
-    return _send(request, allowRetry: true);
-  }
-
-  Future<http.StreamedResponse> _send(
-    http.BaseRequest request, {
-    required bool allowRetry,
-  }) async {
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final revision = ApiService.sessionRevision;
     final token = _bearerToken(request);
+    final canRefresh = token != null &&
+        !_isCredentialRequest(request.url) &&
+        !ApiService.sessionChanging &&
+        token == await ApiService.getToken(allowExpired: true);
     final response = await _inner.send(request);
-    if (!allowRetry ||
-        token == null ||
+    if (!canRefresh ||
         response.statusCode != 401 ||
-        _isCredentialRequest(request.url)) {
+        revision != ApiService.sessionRevision) {
       return response;
     }
 
-    final refreshed = await ApiService.refreshAccessToken();
+    final currentToken = await ApiService.getToken(allowExpired: true);
+    if (revision != ApiService.sessionRevision) return response;
+    final refreshed = (currentToken != null && currentToken != token) ||
+        await ApiService.refreshAccessToken();
+    if (revision != ApiService.sessionRevision) return response;
     if (!refreshed) {
       await SessionGuard.forceLogout();
       return response;
     }
 
-    final nextToken = await ApiService.getToken();
+    final nextToken = await ApiService.getToken(allowExpired: true);
+    if (revision != ApiService.sessionRevision) return response;
     final retry = nextToken == null ? null : _clone(request, nextToken);
     if (retry == null) return response;
 
-    final second = await _send(retry, allowRetry: false);
-    if (second.statusCode == 401) {
+    await response.stream.drain<void>();
+    if (revision != ApiService.sessionRevision) {
+      return http.StreamedResponse(const Stream.empty(), 401);
+    }
+    final second = await _inner.send(retry);
+    if (second.statusCode == 401 && revision == ApiService.sessionRevision) {
       await SessionGuard.forceLogout();
     }
     return second;

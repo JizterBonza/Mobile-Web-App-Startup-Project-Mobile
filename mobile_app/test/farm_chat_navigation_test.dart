@@ -13,6 +13,10 @@ import 'package:provider/provider.dart';
 
 class _FarmService extends FarmsService {
   @override
+  Future<List<Map<String, dynamic>>> fetchFarmBloodlines(dynamic id) async =>
+      const [];
+
+  @override
   Future<Map<String, dynamic>> fetchFarmWithListings(dynamic id) async => {
         'id': 7,
         'name': 'Test Farm',
@@ -79,9 +83,6 @@ class _MessageProvider extends MessageProvider {
     loadCalls++;
     return true;
   }
-
-  @override
-  Future<void> startLiveUpdates() async {}
 
   @override
   Future<bool> sendMessage({

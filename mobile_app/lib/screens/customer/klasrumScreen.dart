@@ -93,7 +93,6 @@ class _KlasrumScreenState extends State<KlasrumScreen> {
     if (!mounted) return;
     final messages = Provider.of<MessageProvider>(context, listen: false);
     await messages.fetchUnreadCount();
-    messages.startLiveUpdates();
   }
 
   void _clearBadges() {

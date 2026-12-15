@@ -33,6 +33,7 @@ class _NotificationScreenState extends State<NotificationScreen> {
   final ScrollController _scrollController = ScrollController();
   late final OrderService _orderService;
   late final FarmCheckoutService _farmCheckoutService;
+  NotificationProvider? _notificationProvider;
   bool _isGuest = true;
   bool _isOpeningOrder = false;
   final Map<int, String> _farmOrderCodes = {};
@@ -44,6 +45,9 @@ class _NotificationScreenState extends State<NotificationScreen> {
     _farmCheckoutService = widget.farmCheckoutService ?? FarmCheckoutService();
     _scrollController.addListener(_onScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _notificationProvider = context.read<NotificationProvider>();
+      _notificationProvider!.openList(this);
       _loadGuestState();
       _fetchNotifications();
     });
@@ -63,6 +67,7 @@ class _NotificationScreenState extends State<NotificationScreen> {
 
   @override
   void dispose() {
+    _notificationProvider?.closeList(this);
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
     super.dispose();
@@ -83,7 +88,7 @@ class _NotificationScreenState extends State<NotificationScreen> {
   Future<void> _fetchNotifications() async {
     final provider = Provider.of<NotificationProvider>(context, listen: false);
     await provider.fetchNotifications(refresh: true);
-    _syncBadgeUnreadCount();
+    if (await provider.fetchUnreadCount() != null) _syncBadgeUnreadCount();
   }
 
   void _syncBadgeUnreadCount() {
