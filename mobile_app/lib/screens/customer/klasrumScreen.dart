@@ -8,6 +8,7 @@ import '../../services/api_service.dart';
 import '../../services/klasrum_service.dart';
 import '../../utils/auth_guard.dart';
 import '../../utils/customer_nav.dart';
+import '../../widgets/breeder_post_access.dart';
 import '../../widgets/empty_state_widget.dart';
 import '../../widgets/klasrum_media_carousel.dart';
 import '../../widgets/klasrum_rich_body.dart';
@@ -17,6 +18,8 @@ import '../../widgets/user_profile_avatar.dart';
 import '../common/profileScreen.dart';
 import 'cartScreenV2.dart';
 import 'breederNewsfeed.dart';
+import 'breeder/breederCreatePost.dart';
+import 'breeder/breeder_my_posts.dart';
 import 'messagesScreen.dart';
 
 class KlasrumScreen extends StatefulWidget {
@@ -27,6 +30,15 @@ class KlasrumScreen extends StatefulWidget {
 }
 
 class _KlasrumScreenState extends State<KlasrumScreen> {
+  static const _contentTabHeight = 38.0;
+  static const _contentTabsTopGap = 8.0;
+  static const _contentTabsPadding = 3.0;
+  static const _contentTabsBottomGap = 8.0;
+  static const _contentTabsExtent = _contentTabHeight +
+      _contentTabsTopGap +
+      _contentTabsPadding * 2 +
+      _contentTabsBottomGap;
+
   bool _isGuest = true;
   String? _userName;
   String? _profileImageUrl;
@@ -104,6 +116,7 @@ class _KlasrumScreenState extends State<KlasrumScreen> {
   Future<void> _loadInitial() async {
     final provider = Provider.of<KlasrumProvider>(context, listen: false);
     await Future.wait([
+      provider.fetchPosts(),
       provider.fetchCategories(),
       provider.fetchFeatured(),
       provider.fetchContents(),
@@ -146,6 +159,7 @@ class _KlasrumScreenState extends State<KlasrumScreen> {
   Future<void> _onRefresh() async {
     final provider = Provider.of<KlasrumProvider>(context, listen: false);
     await Future.wait([
+      provider.fetchPosts(),
       provider.fetchCategories(),
       provider.fetchFeatured(),
       _reloadContents(),
@@ -202,6 +216,28 @@ class _KlasrumScreenState extends State<KlasrumScreen> {
     );
   }
 
+  Future<void> _createPost() async {
+    final result = await Navigator.of(context).push<BreederCreatePostResult>(
+      MaterialPageRoute(builder: (_) => const BreederCreatePost()),
+    );
+    if (!mounted || result == null) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(result.isDraft ? 'Draft saved.' : 'Post published.'),
+    ));
+    if (!result.isDraft) {
+      await Provider.of<KlasrumProvider>(context, listen: false).fetchPosts();
+    }
+  }
+
+  Future<void> _managePosts() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(builder: (_) => const BreederMyPosts()),
+    );
+    if (mounted) {
+      await Provider.of<KlasrumProvider>(context, listen: false).fetchPosts();
+    }
+  }
+
   void _openArticle(Map<String, dynamic> article) {
     Navigator.push(
       context,
@@ -250,56 +286,85 @@ class _KlasrumScreenState extends State<KlasrumScreen> {
   Widget build(BuildContext context) {
     final topInset = MediaQuery.of(context).padding.top;
 
-    return Scaffold(
-      backgroundColor: AppColors.surfaceLight,
-      body: Consumer<KlasrumProvider>(
-        builder: (context, provider, child) {
-          return RefreshIndicator(
-            onRefresh: _onRefresh,
-            color: AppColors.brandPrimary,
-            child: CustomScrollView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              slivers: [
+    final showingArticles = _selectedClassroomTab == 1;
+    final tabs = Padding(
+      padding: const EdgeInsets.only(bottom: _contentTabsBottomGap),
+      child: _buildContentTabs(),
+    );
+    final content = Consumer<KlasrumProvider>(
+      builder: (context, provider, child) {
+        return RefreshIndicator(
+          onRefresh: _onRefresh,
+          color: AppColors.brandPrimary,
+          edgeOffset: showingArticles ? _contentTabsExtent : 0,
+          child: CustomScrollView(
+            key: PageStorageKey<int>(_selectedClassroomTab),
+            physics: const AlwaysScrollableScrollPhysics(),
+            slivers: [
+              if (showingArticles) ...[
                 SliverToBoxAdapter(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      _buildGreenHeader(topInset),
-                      if (_selectedClassroomTab == 0) ...[
-                        _buildFeaturedHero(provider),
-                        _buildSectionHeader(),
-                        _buildCategoryChips(provider),
-                        const Padding(
-                          padding: EdgeInsets.fromLTRB(16, 8, 16, 12),
-                          child: Text(
-                            'MORE ARTICLE',
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.8,
-                              color: Color(0xFF6B7280),
-                            ),
+                      _buildFeaturedHero(provider),
+                      _buildSectionHeader(),
+                      _buildCategoryChips(provider),
+                      const Padding(
+                        padding: EdgeInsets.fromLTRB(16, 8, 16, 12),
+                        child: Text(
+                          'MORE ARTICLE',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.8,
+                            color: Color(0xFF6B7280),
                           ),
                         ),
-                      ] else ...[
-                        Padding(
-                          padding: const EdgeInsets.only(top: 14),
-                          child: _buildContentTabs(),
-                        ),
-                      ],
+                      ),
                     ],
                   ),
                 ),
-                if (_selectedClassroomTab == 0)
-                  _buildArticleListSliver(provider)
-                else
-                  SliverToBoxAdapter(
-                    child: BreederNewsfeed(posts: const []),
+                _buildArticleListSliver(provider),
+              ] else
+                SliverToBoxAdapter(
+                  child: BreederPostAccess(
+                    builder: (context, allowed) => BreederNewsfeed(
+                      posts: provider.posts,
+                      onAddPost: allowed == true ? _createPost : null,
+                      onManagePosts: allowed == true ? _managePosts : null,
+                      isLoading: provider.isPostsLoading,
+                      error: provider.postsError,
+                      onRetry: provider.fetchPosts,
+                      onLoadMore:
+                          provider.hasMorePosts ? provider.loadMorePosts : null,
+                      isLoadingMore: provider.isLoadingMorePosts,
+                      loadMoreFailed: provider.loadMorePostsFailed,
+                    ),
                   ),
-              ],
-            ),
-          );
-        },
+                ),
+            ],
+          ),
+        );
+      },
+    );
+
+    return Scaffold(
+      backgroundColor: AppColors.surfaceLight,
+      body: Column(
+        children: [
+          _buildGreenHeader(topInset),
+          Expanded(
+            child: showingArticles
+                ? Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      content,
+                      Positioned(top: 0, left: 0, right: 0, child: tabs),
+                    ],
+                  )
+                : Column(children: [tabs, Expanded(child: content)]),
+          ),
+        ],
       ),
       bottomNavigationBar: buildCustomerBottomNavigationBar(
         context: context,
@@ -632,12 +697,6 @@ class _KlasrumScreenState extends State<KlasrumScreen> {
               ),
             ),
             Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              child: _buildContentTabs(),
-            ),
-            Positioned(
               left: 16,
               right: 16,
               bottom: 12,
@@ -686,7 +745,7 @@ class _KlasrumScreenState extends State<KlasrumScreen> {
           style: const TextStyle(fontSize: 13),
           decoration: InputDecoration(
             isDense: true,
-            hintText: _selectedClassroomTab == 0
+            hintText: _selectedClassroomTab == 1
                 ? 'Search articles...'
                 : 'Search articles, posts, breeders...',
             hintStyle: TextStyle(color: Colors.grey[500], fontSize: 13),
@@ -759,7 +818,7 @@ class _KlasrumScreenState extends State<KlasrumScreen> {
           Text(
             'Learn with Klasmeyt',
             style: TextStyle(
-            fontSize: 15,
+              fontSize: 15,
               height: 1.2,
               color: Colors.grey[600],
             ),
@@ -774,18 +833,20 @@ class _KlasrumScreenState extends State<KlasrumScreen> {
       alignment: Alignment.center,
       child: FractionallySizedBox(
         widthFactor: 0.9,
-        child: Container(
-          margin: const EdgeInsets.only(top: 8),
-          padding: const EdgeInsets.all(3),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Row(
-            children: [
-              _buildContentTab(Icons.article_outlined, 'Articles', 0),
-              _buildContentTab(Icons.wifi, 'Newsfeed', 1),
-            ],
+        child: Padding(
+          padding: const EdgeInsets.only(top: _contentTabsTopGap),
+          child: Container(
+            padding: const EdgeInsets.all(_contentTabsPadding),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(
+              children: [
+                _buildContentTab(Icons.wifi, 'Newsfeed', 0),
+                _buildContentTab(Icons.article_outlined, 'Articles', 1),
+              ],
+            ),
           ),
         ),
       ),
@@ -794,11 +855,13 @@ class _KlasrumScreenState extends State<KlasrumScreen> {
 
   Widget _buildContentTab(IconData icon, String label, int index) {
     final isSelected = _selectedClassroomTab == index;
+    final foreground = isSelected ? Colors.white : AppColors.brandPrimary;
     return Expanded(
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: () => setState(() => _selectedClassroomTab = index),
         child: Container(
-          height: 38,
+          height: _contentTabHeight,
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: isSelected ? const Color(0xFF263F91) : null,
@@ -807,16 +870,12 @@ class _KlasrumScreenState extends State<KlasrumScreen> {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(
-                icon,
-                size: 12,
-                color: isSelected ? Colors.white : AppColors.brandPrimary,
-              ),
+              Icon(icon, size: 12, color: foreground),
               const SizedBox(width: 5),
               Text(
                 label,
                 style: TextStyle(
-                  color: isSelected ? Colors.white : AppColors.brandPrimary,
+                  color: foreground,
                   fontSize: 12,
                   fontWeight: FontWeight.w700,
                 ),
@@ -829,43 +888,31 @@ class _KlasrumScreenState extends State<KlasrumScreen> {
   }
 
   Widget _buildCategoryChips(KlasrumProvider provider) {
+    if (provider.isCategoriesLoading && provider.categories.isEmpty) {
+      return const CategoryChipsSkeleton(height: 36);
+    }
+
+    final categories = [
+      {'id': null, 'name': 'All'},
+      ...provider.categories,
+    ];
     return SizedBox(
-      height: 40,
-      child: provider.isCategoriesLoading && provider.categories.isEmpty
-          ? const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 16),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-              ),
-            )
-          : ListView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 24),
-              children: [
-                _buildCategoryChip(
-                  label: 'All',
-                  selected: _selectedCategoryId == null,
-                  onTap: () {
-                    setState(() => _selectedCategoryId = null);
-                  },
-                ),
-                ...provider.categories.map((category) {
-                  final id = category['id'];
-                  return _buildCategoryChip(
-                    label: category['name']?.toString() ?? '',
-                    selected: _selectedCategoryId?.toString() == id?.toString(),
-                    onTap: () {
-                      setState(() => _selectedCategoryId = id);
-                    },
-                  );
-                }),
-              ],
-            ),
+      height: 36,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        itemCount: categories.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 8),
+        itemBuilder: (context, index) {
+          final category = categories[index];
+          final id = category['id'];
+          return _buildCategoryChip(
+            label: category['name']?.toString() ?? 'Category',
+            selected: _selectedCategoryId?.toString() == id?.toString(),
+            onTap: () => setState(() => _selectedCategoryId = id),
+          );
+        },
+      ),
     );
   }
 
@@ -874,28 +921,29 @@ class _KlasrumScreenState extends State<KlasrumScreen> {
     required bool selected,
     required VoidCallback onTap,
   }) {
-    return Padding(
-      padding: const EdgeInsets.only(right: 8),
+    const selectedColor = Color(0xFF3155B7);
+    return Semantics(
+      selected: selected,
       child: Material(
-        color: selected ? AppColors.brandPrimary : Colors.white,
-        borderRadius: BorderRadius.circular(24),
+        color: selected ? selectedColor : const Color(0xFFE9EFFC),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: BorderSide(
+            color: selected ? selectedColor : const Color(0xFFA7B9EA),
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
-          borderRadius: BorderRadius.circular(24),
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(24),
-              border: Border.all(
-                color: selected ? AppColors.brandPrimary : Colors.grey[300]!,
-              ),
-            ),
+            alignment: Alignment.center,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Text(
               label,
               style: TextStyle(
                 fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: selected ? Colors.white : Colors.grey[700],
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                color: selected ? Colors.white : AppColors.brandPrimary,
               ),
             ),
           ),

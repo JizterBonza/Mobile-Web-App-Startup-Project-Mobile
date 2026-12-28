@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 import '../../constants/constants.dart';
+import '../../models/selling_option.dart';
 import '../../provider/provider.dart';
 import '../../services/shops_service.dart';
 import '../../services/cart_services.dart';
@@ -14,6 +15,7 @@ import 'gamefowlOrderReq.dart';
 import '../../utils/manila_time.dart';
 import '../../utils/snackbar_helper.dart';
 import '../../utils/url.dart';
+import '../../widgets/selling_option_cards.dart';
 import '../../widgets/skeletons/app_skeletons.dart';
 import '../../widgets/order_request_confirmation_dialog.dart';
 import 'gamefowlListing.dart';
@@ -575,6 +577,10 @@ class _gamefowlProdDetailState extends State<gamefowlProdDetail> {
 
     final product =
         widget.productData ?? itemsProvider.getItemById(widget.productId);
+    final sellingOptions = SellingOption.forItem(
+      product: product,
+      details: itemsProvider.getItemReviews(widget.productId),
+    );
 
     final gamefowlName = _resolveGamefowlName(product);
     final gamefowlType = _resolveGamefowlType(product);
@@ -712,6 +718,10 @@ class _gamefowlProdDetailState extends State<gamefowlProdDetail> {
                                 color: Color(0xFF3155B7),
                               ),
                             ),
+                            if (sellingOptions.isNotEmpty) ...[
+                              const SizedBox(height: 16),
+                              SellingOptionCards(options: sellingOptions),
+                            ],
                             const SizedBox(height: 20),
                             _buildDescriptionSection(productDescription),
                             const SizedBox(height: 20),

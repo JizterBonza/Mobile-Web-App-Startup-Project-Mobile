@@ -6,6 +6,7 @@ class AppConfig {
   AppConfig._();
 
   static const checkoutMaintenanceCode = 'CHECKOUT_MAINTENANCE';
+  static const popupNotificationsPreferenceKey = 'popup_notifications_enabled';
 
   // Initial straight-line discovery radius pending product review.
   static const double nearbyAgrivetRadiusKm = 25.0;

@@ -339,38 +339,48 @@ class LoginFormContentState extends State<LoginFormContent> {
               ),
             ),
             const SizedBox(height: 8),
-            Row(
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 4,
               children: [
-                SizedBox(
-                  height: 24,
-                  width: 24,
-                  child: Checkbox(
-                    value: _rememberMe,
-                    onChanged: _isBusy
-                        ? null
-                        : (value) {
-                            setState(() => _rememberMe = value ?? false);
-                          },
-                    activeColor: AppColors.brandPrimaryDark,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    visualDensity: VisualDensity.compact,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                GestureDetector(
-                  onTap: _isBusy
-                      ? null
-                      : () => setState(() => _rememberMe = !_rememberMe),
-                  child: Text(
-                    'Remember me',
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: Colors.grey[700],
-                      fontWeight: FontWeight.w500,
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(
+                      height: 24,
+                      width: 24,
+                      child: Checkbox(
+                        value: _rememberMe,
+                        onChanged: _isBusy
+                            ? null
+                            : (value) {
+                                setState(() => _rememberMe = value ?? false);
+                              },
+                        activeColor: AppColors.brandPrimaryDark,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        visualDensity: VisualDensity.compact,
+                      ),
                     ),
-                  ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: GestureDetector(
+                        onTap: _isBusy
+                            ? null
+                            : () => setState(() => _rememberMe = !_rememberMe),
+                        child: Text(
+                          'Remember me',
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: Colors.grey[700],
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                const Spacer(),
                 TextButton(
                   onPressed: widget.onForgotPassword,
                   style: TextButton.styleFrom(
@@ -422,11 +432,14 @@ class LoginFormContentState extends State<LoginFormContent> {
             ),
           ],
           const SizedBox(height: 14),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
+          Wrap(
+            alignment: WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 4,
+            runSpacing: 4,
             children: [
               Text(
-                "Don't have an account? ",
+                "Don't have an account?",
                 style: TextStyle(fontSize: 13, color: Colors.grey[600]),
               ),
               GestureDetector(

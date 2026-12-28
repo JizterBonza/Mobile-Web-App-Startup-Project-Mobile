@@ -1,11 +1,21 @@
 import 'package:flutter/material.dart';
 
 import '../../../constants/constants.dart';
+import '../../../services/api_service.dart';
 import '../../../services/shops_service.dart';
+import '../../../widgets/breeder_follow_button.dart';
 import '../shopScreen.dart';
 
+Widget _shopFollowButton(Map<String, dynamic> shop) => BreederFollowButton(
+      breederId: shop['breeder_id'],
+      isFollowing: shop['is_following'],
+      canFollow: shop['can_follow'],
+    );
+
 class BreederSearchInterface extends StatefulWidget {
-  const BreederSearchInterface({super.key});
+  const BreederSearchInterface({super.key, this.service});
+
+  final ShopsService? service;
 
   @override
   State<BreederSearchInterface> createState() => _BreederSearchInterfaceState();
@@ -13,7 +23,10 @@ class BreederSearchInterface extends StatefulWidget {
 
 /// Inline breeder/gamefarm matches shown beneath the newsfeed search field.
 class BreederPageSearchResults extends StatefulWidget {
-  const BreederPageSearchResults({super.key, required this.query});
+  const BreederPageSearchResults(
+      {super.key, required this.query, this.service});
+
+  final ShopsService? service;
 
   final String query;
 
@@ -23,8 +36,7 @@ class BreederPageSearchResults extends StatefulWidget {
 }
 
 class _BreederPageSearchResultsState extends State<BreederPageSearchResults> {
-  final _service = ShopsService();
-  final Set<String> _following = {};
+  late final _service = widget.service ?? ShopsService();
   List<Map<String, dynamic>> _shops = [];
   bool _loading = false;
   bool _loaded = false;
@@ -32,6 +44,7 @@ class _BreederPageSearchResultsState extends State<BreederPageSearchResults> {
   @override
   void initState() {
     super.initState();
+    ApiService.sessionChanges.addListener(_onSessionChanged);
     if (widget.query.trim().isNotEmpty) _loadShops();
   }
 
@@ -45,18 +58,35 @@ class _BreederPageSearchResultsState extends State<BreederPageSearchResults> {
     }
   }
 
+  @override
+  void dispose() {
+    ApiService.sessionChanges.removeListener(_onSessionChanged);
+    super.dispose();
+  }
+
+  void _onSessionChanged() {
+    setState(() {
+      _shops = [];
+      _loading = false;
+      _loaded = false;
+    });
+    if (widget.query.trim().isNotEmpty) _loadShops();
+  }
+
   Future<void> _loadShops() async {
+    if (ApiService.sessionChanging || _loading) return;
+    final revision = ApiService.sessionRevision;
     setState(() => _loading = true);
     try {
       final shops = await _service.fetchShops();
-      if (!mounted) return;
+      if (!mounted || revision != ApiService.sessionRevision) return;
       setState(() {
         _shops = shops;
         _loading = false;
         _loaded = true;
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || revision != ApiService.sessionRevision) return;
       setState(() {
         _loading = false;
         _loaded = true;
@@ -114,10 +144,8 @@ class _BreederPageSearchResultsState extends State<BreederPageSearchResults> {
   }
 
   Widget _buildResult(Map<String, dynamic> shop) {
-    final id = shop['id']?.toString() ?? '';
     final name = shop['shop_name']?.toString().trim();
     final logo = shop['shop_logo']?.toString();
-    final isFollowing = _following.contains(id);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
       decoration: BoxDecoration(
@@ -170,32 +198,7 @@ class _BreederPageSearchResultsState extends State<BreederPageSearchResults> {
             ),
           ),
           const SizedBox(width: 6),
-          SizedBox(
-            height: 30,
-            child: isFollowing
-                ? OutlinedButton(
-                    onPressed: () => setState(() => _following.remove(id)),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: AppColors.brandPrimary,
-                      side: const BorderSide(color: Color(0xFFB7C4EA)),
-                      padding: const EdgeInsets.symmetric(horizontal: 9),
-                      textStyle: const TextStyle(fontSize: 11),
-                    ),
-                    child: const Text('Following'),
-                  )
-                : FilledButton(
-                    onPressed: id.isEmpty
-                        ? null
-                        : () => setState(() => _following.add(id)),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: AppColors.brandPrimary,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      textStyle: const TextStyle(fontSize: 11),
-                    ),
-                    child: const Text('Follow'),
-                  ),
-          ),
+          _shopFollowButton(shop),
         ],
       ),
     );
@@ -209,8 +212,7 @@ class _BreederPageSearchResultsState extends State<BreederPageSearchResults> {
 
 class _BreederSearchInterfaceState extends State<BreederSearchInterface> {
   final _searchController = TextEditingController();
-  final _shopsService = ShopsService();
-  final Set<String> _following = {};
+  late final _shopsService = widget.service ?? ShopsService();
   List<Map<String, dynamic>> _gamefarms = [];
   bool _loading = true;
   bool _showAll = false;
@@ -219,27 +221,40 @@ class _BreederSearchInterfaceState extends State<BreederSearchInterface> {
   @override
   void initState() {
     super.initState();
+    ApiService.sessionChanges.addListener(_onSessionChanged);
     _loadGamefarms();
     _searchController.addListener(() => setState(() {}));
   }
 
   @override
   void dispose() {
+    ApiService.sessionChanges.removeListener(_onSessionChanged);
     _searchController.dispose();
     super.dispose();
   }
 
+  void _onSessionChanged() {
+    setState(() {
+      _gamefarms = [];
+      _loading = true;
+      _error = null;
+    });
+    _loadGamefarms();
+  }
+
   Future<void> _loadGamefarms() async {
+    if (ApiService.sessionChanging) return;
+    final revision = ApiService.sessionRevision;
     try {
       final shops = await _shopsService.fetchShops();
-      if (!mounted) return;
+      if (!mounted || revision != ApiService.sessionRevision) return;
       setState(() {
         _gamefarms = shops;
         _loading = false;
         _error = null;
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || revision != ApiService.sessionRevision) return;
       setState(() {
         _loading = false;
         _error = 'Could not load gamefarms. Check your connection and retry.';
@@ -259,14 +274,6 @@ class _BreederSearchInterfaceState extends State<BreederSearchInterface> {
       return query.isEmpty || searchableText.contains(query);
     }).toList();
     return _showAll || query.isNotEmpty ? filtered : filtered.take(5).toList();
-  }
-
-  void _toggleFollow(Map<String, dynamic> shop) {
-    final id = shop['id']?.toString();
-    if (id == null || id.isEmpty) return;
-    setState(() {
-      if (!_following.add(id)) _following.remove(id);
-    });
   }
 
   void _openGamefarm(Map<String, dynamic> shop) {
@@ -413,12 +420,10 @@ class _BreederSearchInterfaceState extends State<BreederSearchInterface> {
       );
 
   Widget _gamefarmCard(Map<String, dynamic> shop) {
-    final id = shop['id']?.toString() ?? '';
     final rawName = shop['shop_name']?.toString().trim();
     final name = rawName == null || rawName.isEmpty ? 'Gamefarm' : rawName;
     final logo = shop['shop_logo']?.toString();
     final followers = shop['followers_count'] ?? shop['followers'] ?? 0;
-    final isFollowing = _following.contains(id);
     return Material(
       color: Colors.white,
       borderRadius: BorderRadius.circular(8),
@@ -464,31 +469,7 @@ class _BreederSearchInterfaceState extends State<BreederSearchInterface> {
                 ),
               ),
               const SizedBox(width: 6),
-              SizedBox(
-                height: 28,
-                child: isFollowing
-                    ? OutlinedButton(
-                        onPressed: () => _toggleFollow(shop),
-                        style: OutlinedButton.styleFrom(
-                            foregroundColor: AppColors.brandPrimary,
-                            side: const BorderSide(color: Color(0xFFB7C4EA)),
-                            padding: const EdgeInsets.symmetric(horizontal: 9),
-                            minimumSize: const Size(0, 28),
-                            textStyle: const TextStyle(fontSize: 11)),
-                        child: const Text('Following'),
-                      )
-                    : FilledButton(
-                        onPressed: () => _toggleFollow(shop),
-                        style: FilledButton.styleFrom(
-                            backgroundColor: AppColors.brandPrimary,
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
-                            minimumSize: const Size(0, 28),
-                            textStyle: const TextStyle(
-                                fontSize: 11, fontWeight: FontWeight.w600)),
-                        child: const Text('Follow'),
-                      ),
-              ),
+              _shopFollowButton(shop),
             ]),
           ),
         ),

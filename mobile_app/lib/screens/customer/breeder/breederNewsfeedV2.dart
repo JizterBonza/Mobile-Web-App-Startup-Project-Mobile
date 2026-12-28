@@ -1,17 +1,21 @@
 // ignore_for_file: file_names
 
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../../constants/constants.dart';
+import '../../../models/breeder_post_image.dart';
 import '../../../services/api_service.dart';
+import '../../../widgets/breeder_follow_button.dart';
+import '../../../widgets/breeder_newsfeed_header.dart';
+import '../../../widgets/breeder_newsfeed_search.dart';
+import '../../../widgets/breeder_post_access.dart';
+import '../../../widgets/breeder_post_gallery.dart';
+import '../../../widgets/breeder_post_reactions.dart';
 import '../../common/profileScreen.dart';
 import '../klasrumScreen.dart';
 import 'breederCreatePost.dart';
 import 'breederPostDetails.dart';
-import 'breederSearchInterface.dart';
 import 'breederViewProfile.dart';
 
 /// Newsfeed content displayed below the shared Klasrum header and tabs.
@@ -31,7 +35,7 @@ class BreederNewsfeedV2 extends StatefulWidget {
 }
 
 class _BreederNewsfeedV2State extends State<BreederNewsfeedV2> {
-  String _query = '';
+  final _searchController = TextEditingController();
   String? _userName;
   late final List<Map<String, dynamic>> _posts = List.of(widget.posts);
 
@@ -50,28 +54,10 @@ class _BreederNewsfeedV2State extends State<BreederNewsfeedV2> {
     }
   }
 
-  String _searchText(dynamic value) {
-    if (value == null) return '';
-    if (value is Map) return value.values.map(_searchText).join(' ');
-    if (value is Iterable) return value.map(_searchText).join(' ');
-    return value.toString().toLowerCase();
-  }
-
-  List<Map<String, dynamic>> get _filteredPosts {
-    final query = _query.trim().toLowerCase();
-    if (query.isEmpty) return _posts;
-    return _posts.where((post) {
-      final content = [
-        post['authorName'],
-        post['author_name'],
-        post['title'],
-        post['body'],
-        post['description'],
-        post['details'],
-        post['breeder'],
-      ].map(_searchText).join(' ');
-      return content.contains(query);
-    }).toList();
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
   }
 
   Future<void> _openCreatePost() async {
@@ -87,15 +73,7 @@ class _BreederNewsfeedV2State extends State<BreederNewsfeedV2> {
     }
 
     setState(() {
-      _posts.insert(0, {
-        'authorName': _userName?.trim().isNotEmpty == true ? _userName : 'You',
-        'postedLabel': 'Just now',
-        'title': result.title,
-        'body': result.body,
-        'localMediaPath': result.media?.path,
-        'reactionCount': 0,
-        'commentCount': 0,
-      });
+      _posts.insert(0, result.cardPost);
     });
   }
 
@@ -118,12 +96,6 @@ class _BreederNewsfeedV2State extends State<BreederNewsfeedV2> {
     );
   }
 
-  void _openBreederSearch() {
-    Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const BreederSearchInterface()),
-    );
-  }
-
   void _openArticles() {
     Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => const KlasrumScreen()),
@@ -132,108 +104,48 @@ class _BreederNewsfeedV2State extends State<BreederNewsfeedV2> {
 
   @override
   Widget build(BuildContext context) {
-    final posts = _filteredPosts;
+    final query = _searchController.text;
+    final isSearching = query.trim().isNotEmpty;
+    final posts = filterBreederPosts(_posts, query);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _buildGreenHeader(context),
         _buildContentTabs(),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 20, 16, 12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  Expanded(
-                    child: Row(
-                      children: [
-                        SvgPicture.asset(
-                          'assets/icons/klasrum-icon.svg',
-                          height: 18,
-                          fit: BoxFit.contain,
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          'KLASRUM',
-                          style: TextStyle(
-                            fontSize: 19,
-                            fontWeight: FontWeight.w800,
-                            height: 1.1,
-                            color: Colors.grey[900],
-                            letterSpacing: 0.4,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  _buildProfileButton(context),
-                ],
-              ),
-              const SizedBox(height: 2),
-              Text(
-                'Learn with Klasmeyt',
-                style: TextStyle(
-                  fontSize: 15,
-                  height: 1.2,
-                  color: Colors.grey[600],
-                ),
-              ),
-            ],
-          ),
+        BreederNewsfeedHeader(
+          actionLabel: 'View Profile',
+          onAction: _openKlasrumProfile,
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 16, 12, 8),
           child: Row(
             children: [
               Expanded(
-                child: SizedBox(
-                  height: 36,
-                  child: TextField(
-                    readOnly: true,
-                    onTap: _openBreederSearch,
-                    style: const TextStyle(fontSize: 14),
-                    decoration: InputDecoration(
-                      hintText: 'Search gamefarms...',
-                      hintStyle:
-                          TextStyle(fontSize: 12, color: Colors.grey[500]),
-                      prefixIcon:
-                          Icon(Icons.search, size: 16, color: Colors.grey[500]),
-                      prefixIconConstraints: const BoxConstraints(minWidth: 34),
-                      contentPadding: const EdgeInsets.symmetric(vertical: 8),
-                      filled: true,
-                      fillColor: Colors.white,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(20),
-                        borderSide: BorderSide.none,
-                      ),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(20),
-                        borderSide: BorderSide.none,
-                      ),
-                      focusedBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(20),
-                        borderSide: BorderSide.none,
-                      ),
-                    ),
-                  ),
+                child: BreederNewsfeedSearchField(
+                  controller: _searchController,
+                  onChanged: (_) => setState(() {}),
                 ),
               ),
-              const SizedBox(width: 8),
-              Material(
-                color: AppColors.brandPrimary,
-                shape: const CircleBorder(),
-                child: InkWell(
-                  onTap: _openCreatePost,
-                  customBorder: const CircleBorder(),
-                  child: const SizedBox(
-                    width: 36,
-                    height: 36,
-                    child: Icon(Icons.add, size: 21, color: Colors.white),
-                  ),
-                ),
+              BreederPostAccess(
+                builder: (context, allowed) {
+                  if (allowed != true) return const SizedBox.shrink();
+                  return Padding(
+                    padding: const EdgeInsets.only(left: 8),
+                    child: Material(
+                      color: AppColors.brandPrimary,
+                      shape: const CircleBorder(),
+                      child: InkWell(
+                        onTap: _openCreatePost,
+                        customBorder: const CircleBorder(),
+                        child: const SizedBox(
+                          width: 36,
+                          height: 36,
+                          child: Icon(Icons.add, size: 21, color: Colors.white),
+                        ),
+                      ),
+                    ),
+                  );
+                },
               ),
             ],
           ),
@@ -254,7 +166,7 @@ class _BreederNewsfeedV2State extends State<BreederNewsfeedV2> {
                   Icon(Icons.wifi, size: 28, color: Colors.grey[400]),
                   const SizedBox(height: 10),
                   Text(
-                    _query.isEmpty ? 'No news posts yet' : 'No matching posts',
+                    isSearching ? 'No matching posts' : 'No news posts yet',
                     style: TextStyle(
                       color: Colors.grey[700],
                       fontSize: 15,
@@ -271,7 +183,7 @@ class _BreederNewsfeedV2State extends State<BreederNewsfeedV2> {
             child: Column(
               children: [
                 for (final post in posts) ...[
-                  _NewsfeedPostCard(post: post),
+                  _NewsfeedPostCard(key: ObjectKey(post), post: post),
                   const SizedBox(height: 8),
                 ],
               ],
@@ -405,145 +317,30 @@ class _BreederNewsfeedV2State extends State<BreederNewsfeedV2> {
       ),
     );
   }
-
-  Widget _buildProfileButton(BuildContext context) {
-    return Material(
-      color: const Color(0xE6FFFFFF),
-      borderRadius: BorderRadius.circular(24),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(24),
-        onTap: _openKlasrumProfile,
-        child: const Padding(
-          padding: EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.person, size: 14, color: Color(0xFF4056A1)),
-              SizedBox(width: 5),
-              Text(
-                'View Profile',
-                style: TextStyle(
-                  color: Color(0xFF4056A1),
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-              SizedBox(width: 5),
-              Icon(Icons.chevron_right, size: 15, color: Color(0xFF4056A1)),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
 }
 
-class _NewsfeedPostCard extends StatefulWidget {
-  const _NewsfeedPostCard({required this.post});
+class _NewsfeedPostCard extends StatelessWidget {
+  const _NewsfeedPostCard({super.key, required this.post});
 
   final Map<String, dynamic> post;
 
-  @override
-  State<_NewsfeedPostCard> createState() => _NewsfeedPostCardState();
-}
-
-class _NewsfeedPostCardState extends State<_NewsfeedPostCard> {
-  late bool _liked;
-  late int _reactionCount;
-  late int _commentCount;
-  final List<String> _localComments = [];
-  final TextEditingController _commentController = TextEditingController();
-
-  @override
-  void initState() {
-    super.initState();
-    _liked = widget.post['liked'] == true || widget.post['is_liked'] == true;
-    _reactionCount = _asInt(
-      widget.post['reactionCount'] ?? widget.post['reactions_count'],
-    );
-    _commentCount = _asInt(
-      widget.post['commentCount'] ?? widget.post['comments_count'],
-    );
-  }
-
-  int _asInt(dynamic value) {
-    if (value is num) return value.toInt();
-    return int.tryParse(value?.toString() ?? '') ?? 0;
-  }
-
-  @override
-  void dispose() {
-    _commentController.dispose();
-    super.dispose();
-  }
-
-  void _toggleLike() {
-    setState(() {
-      _liked = !_liked;
-      _reactionCount += _liked ? 1 : -1;
-    });
-  }
-
-  void _addComment(String value) {
-    final comment = value.trim();
-    if (comment.isEmpty) return;
-    setState(() {
-      _commentCount++;
-      _localComments.add(comment);
-    });
-    _commentController.clear();
-    FocusScope.of(context).unfocus();
-  }
-
   String _text(String key, [String fallback = '']) {
-    final value = widget.post[key]?.toString().trim() ?? '';
+    final value = post[key]?.toString().trim() ?? '';
     return value.isEmpty ? fallback : value;
-  }
-
-  String? _mediaUrl() {
-    final directUrl =
-        _text('mediaUrl').isNotEmpty ? _text('mediaUrl') : _text('media_url');
-    if (directUrl.isNotEmpty) return directUrl;
-
-    final media = widget.post['media'];
-    if (media is List && media.isNotEmpty && media.first is Map) {
-      final first = Map<String, dynamic>.from(media.first as Map);
-      final url = first['url']?.toString().trim() ?? '';
-      if (url.isNotEmpty) return url;
-    }
-
-    return null;
   }
 
   @override
   Widget build(BuildContext context) {
-    final authorName = _text('authorName', 'Klasmeyt member');
+    final author = post['author'];
+    final authorName = author is Map && author['name'] is String
+        ? author['name'] as String
+        : _text('authorName', 'Klasmeyt member');
     final title = _text('title');
     final body = _text('body', _text('description'));
     final postedLabel = _text('postedLabel', 'Recently');
-    final mediaUrl = _mediaUrl();
-    final localMediaPath = widget.post['localMediaPath']?.toString();
+    final images = BreederPostImage.fromPost(post);
     return GestureDetector(
-      onTap: () {
-        Navigator.of(context).push(
-          MaterialPageRoute(
-            builder: (_) => BreederPostDetails(
-              post: {
-                ...widget.post,
-                'reactionCount': _reactionCount,
-                'commentCount': _commentCount,
-                'liked': _liked,
-                'comments': [
-                  ...((widget.post['comments'] is List)
-                      ? widget.post['comments'] as List
-                      : const []),
-                  ..._localComments,
-                ],
-              },
-            ),
-          ),
-        );
-      },
+      onTap: () => BreederPostDetails.open(context, post),
       child: Container(
         width: double.infinity,
         padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
@@ -587,17 +384,12 @@ class _NewsfeedPostCardState extends State<_NewsfeedPostCard> {
                               ),
                             ),
                           ),
-                          if (widget.post['canFollow'] == true) ...[
-                            const SizedBox(width: 8),
-                            const Text(
-                              'Follow',
-                              style: TextStyle(
-                                color: AppColors.brandPrimary,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
+                          if (author is Map)
+                            BreederFollowButton(
+                              breederId: author['id'],
+                              isFollowing: author['is_following'],
+                              canFollow: author['can_follow'],
                             ),
-                          ],
                         ],
                       ),
                       const SizedBox(height: 2),
@@ -639,134 +431,30 @@ class _NewsfeedPostCardState extends State<_NewsfeedPostCard> {
                 ),
               ),
             ],
-            const SizedBox(height: 6),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(2),
-              child: AspectRatio(
-                aspectRatio: 1.55,
-                child: localMediaPath != null && localMediaPath.isNotEmpty
-                    ? Image.file(
-                        File(localMediaPath),
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) =>
-                            const ColoredBox(color: Color(0xFFC8C8C8)),
-                      )
-                    : mediaUrl == null
-                        ? const ColoredBox(color: Color(0xFFC8C8C8))
-                        : Image.network(
-                            mediaUrl,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, __, ___) =>
-                                const ColoredBox(color: Color(0xFFC8C8C8)),
-                          ),
-              ),
-            ),
+            if (images.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              BreederPostGallery(images: images),
+            ],
             const SizedBox(height: 6),
             Row(
               children: [
-                InkWell(
-                  onTap: _toggleLike,
-                  borderRadius: BorderRadius.circular(16),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 4),
-                    child: Icon(
-                      _liked ? Icons.favorite : Icons.favorite_border,
-                      size: 16,
-                      color: _liked ? Colors.red : Colors.grey[600],
-                    ),
+                BreederPostReactions(
+                  post: post,
+                  onComments: BreederPostDetails.hasThread(post)
+                      ? () => BreederPostDetails.open(context, post)
+                      : null,
+                ),
+                if (BreederPostDetails.canWrite(post))
+                  TextButton(
+                    onPressed: () =>
+                        BreederPostDetails.open(context, post, compose: true),
+                    child: const Text('Add Comment'),
                   ),
-                ),
-                const SizedBox(width: 4),
-                Text(_compactCount(_reactionCount),
-                    style: TextStyle(fontSize: 11, color: Colors.grey[600])),
-                const SizedBox(width: 10),
-                Icon(Icons.chat_bubble, size: 13, color: Colors.grey[600]),
-                const SizedBox(width: 3),
-                Text(
-                  _compactCount(_commentCount),
-                  style: TextStyle(fontSize: 11, color: Colors.grey[600]),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: SizedBox(
-                    height: 30,
-                    child: TextField(
-                      controller: _commentController,
-                      textInputAction: TextInputAction.send,
-                      onSubmitted: _addComment,
-                      style: const TextStyle(fontSize: 12),
-                      decoration: InputDecoration(
-                        hintText: 'Add Comment',
-                        hintStyle:
-                            TextStyle(fontSize: 11, color: Colors.grey[600]),
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        filled: true,
-                        fillColor: const Color(0xFFF0F0F0),
-                        suffixIcon: IconButton(
-                          onPressed: () => _addComment(_commentController.text),
-                          icon: const Icon(Icons.send, size: 14),
-                          color: AppColors.brandPrimary,
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(
-                            minWidth: 30,
-                            minHeight: 30,
-                          ),
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(16),
-                          borderSide: BorderSide.none,
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(16),
-                          borderSide: BorderSide.none,
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(16),
-                          borderSide: BorderSide.none,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
               ],
             ),
-            if (_localComments.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              for (final comment in _localComments)
-                Padding(
-                  padding: const EdgeInsets.only(top: 3, left: 4),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'You  ',
-                        style: TextStyle(
-                            fontSize: 12, fontWeight: FontWeight.w700),
-                      ),
-                      Expanded(
-                        child: Text(
-                          comment,
-                          style:
-                              TextStyle(fontSize: 12, color: Colors.grey[700]),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
           ],
         ),
       ),
     );
-  }
-
-  String _compactCount(dynamic value) {
-    if (value is num && value >= 1000) {
-      return '${(value / 1000).toStringAsFixed(1)}K';
-    }
-    return value?.toString() ?? '0';
   }
 }

@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
 import '../constants/constants.dart';
@@ -48,9 +49,13 @@ class GoogleAuthService {
 
       return await ApiService.signInWithGoogleIdToken(idToken);
     } catch (e) {
+      final message = e is PlatformException &&
+              e.code == GoogleSignIn.kNetworkError
+          ? 'Could not connect to Google. Check your internet connection and try again.'
+          : 'Google sign-in failed: $e';
       return {
         'success': false,
-        'message': 'Google sign-in failed: ${e.toString()}',
+        'message': message,
         'data': null,
       };
     }

@@ -96,7 +96,11 @@ class _Location extends GeolocatorPlatform {
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
-    dotenv.testLoad(fileInput: 'PROD_URL=https://example.test/api/');
+    dotenv.testLoad(
+      fileInput: 'TEST_URL=https://example.test/api/\n'
+          'STAGING_URL=https://example.test/api/\n'
+          'PROD_URL=https://example.test/api/',
+    );
   });
 
   test('nearby request is public and maps stores in response order', () async {

@@ -148,6 +148,17 @@ class ApiEndpoints {
   // Badge endpoints
   static String get getBadges => '$baseUrl/api/badges';
 
+  static String get breederPosts => '$baseUrl/api/breeder-posts';
+  static String get myBreederPosts => '$breederPosts/mine';
+  static String breederPost(String id) =>
+      '$breederPosts/${Uri.encodeComponent(id)}';
+  static String breederPostLike(String id) => '${breederPost(id)}/like';
+  static String breederPostComments(String id) => '${breederPost(id)}/comments';
+  static String breederPostComment(String postId, String commentId) =>
+      '${breederPostComments(postId)}/${Uri.encodeComponent(commentId)}';
+  static String breederFollow(String id) =>
+      '$baseUrl/api/breeders/${Uri.encodeComponent(id)}/follow';
+
   // Klasrum endpoints
   static String get getKlasrumCategories => '$baseUrl/api/klasrum/categories';
   static String get getKlasrum => '$baseUrl/api/klasrum';

@@ -2,12 +2,15 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:agriconnect/constants/constants.dart';
 import 'package:agriconnect/models/messageModel.dart';
 import 'package:agriconnect/models/notificationModel.dart';
 import 'package:agriconnect/provider/badge_provider.dart';
 import 'package:agriconnect/provider/message_provider.dart';
+import 'package:agriconnect/provider/notification_alert_provider.dart';
 import 'package:agriconnect/provider/notification_provider.dart';
 import 'package:agriconnect/services/api_service.dart';
+import 'package:agriconnect/services/local_notification_service.dart';
 import 'package:agriconnect/services/message_service.dart';
 import 'package:agriconnect/services/notification_service.dart';
 import 'package:agriconnect/services/reverb_service.dart';
@@ -15,7 +18,7 @@ import 'package:agriconnect/services/reverb_socket_io.dart';
 import 'package:agriconnect/services/rider_orders_realtime.dart';
 import 'package:agriconnect/services/session_client.dart';
 import 'package:agriconnect/widgets/session_realtime.dart';
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -48,6 +51,7 @@ void main() {
     final requests = <http.Request>[];
     final pendingThread = Completer<http.Response>();
     final events = <(String, String?)>[];
+    final messagePayloads = <Map<String, dynamic>?>[];
     final subscribed = <String?>[];
     final service = ReverbService(socketFactory: server.connect);
     addTearDown(service.stop);
@@ -56,7 +60,10 @@ void main() {
       () async {
         service.start(
           userId: '7',
-          onEvent: (name, id) => events.add((name, id)),
+          onEvent: (name, id, data) {
+            events.add((name, id));
+            if (name == ReverbService.messageSent) messagePayloads.add(data);
+          },
           onSubscribed: subscribed.add,
         );
         await _until(() => subscribed.length == 1);
@@ -83,7 +90,7 @@ void main() {
         ]) {
           server.send(ReverbService.messageSent, channel: channel, data: {
             'conversation_id': 12,
-            'message': {'id': 55},
+            'message': {'id': 55, 'sender_user_id': 8},
           });
           server.send(ReverbService.conversationRead, channel: channel, data: {
             'conversation_id': 12,
@@ -101,6 +108,12 @@ void main() {
           (ReverbService.messageSent, '12'),
           (ReverbService.conversationRead, '12'),
           (ReverbService.notificationsChanged, null),
+        ]);
+        expect(messagePayloads, [
+          {
+            'conversation_id': 12,
+            'message': {'id': 55, 'sender_user_id': 8},
+          },
         ]);
 
         service.setConversation('24');
@@ -173,7 +186,8 @@ void main() {
     final accountSubscriptions = <String?>[];
     service.start(
       userId: '7',
-      onEvent: (_, __) => fail('Rider order events are not account events'),
+      onEvent: (_, __, ___) =>
+          fail('Rider order events are not account events'),
       onSubscribed: accountSubscriptions.add,
     );
     await _until(() => accountSubscriptions.length == 1);
@@ -291,8 +305,21 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('refreshes the active screens and stays idle between events',
+  test('the inbox treats a breeder sender as the customer side', () {
+    final conversation = ConversationModel.fromJson({
+      'id': 12,
+      'last_sender': {'role': 'breeder'},
+    });
+    expect(conversation.lastMessageSide, 'outgoing');
+  });
+
+  testWidgets('refreshes a breeder’s active screens and stays idle between events',
       (tester) async {
+    await ApiService.saveAuthSessionFromResponse({
+      'token': 'breeder-token',
+      'user_id': 7,
+      'user_type': 'breeder',
+    });
     final messagesApi = _Messages();
     final notificationsApi = _Notifications();
     final messages = MessageProvider(messageService: messagesApi);
@@ -315,9 +342,9 @@ void main() {
     messages.openThread(threadScreen);
     await messages.loadConversation(12);
     expect(reverb.thread, '12');
-    reverb.event!(ReverbService.messageSent, '12');
-    reverb.event!(ReverbService.conversationRead, '12');
-    reverb.event!(ReverbService.notificationsChanged, null);
+    reverb.event!(ReverbService.messageSent, '12', null);
+    reverb.event!(ReverbService.conversationRead, '12', null);
+    reverb.event!(ReverbService.notificationsChanged, null, null);
     await tester.pump(const Duration(milliseconds: 200));
     expect(messagesApi.inboxRequests, 1);
     expect(messagesApi.threadRequests, 2);
@@ -362,6 +389,186 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     messages.dispose();
     notifications.dispose();
+    badges.dispose();
+  });
+
+  testWidgets('asks once and keeps the preference when permission is denied',
+      (tester) async {
+    final local = _LocalNotifications()..granted = false;
+    final alerts = NotificationAlertProvider(service: local);
+    final reverb = _Realtime();
+    final navigator = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider(create: (_) => MessageProvider()),
+        ChangeNotifierProvider(create: (_) => NotificationProvider()),
+        ChangeNotifierProvider(create: (_) => BadgeProvider()),
+        ChangeNotifierProvider.value(value: alerts),
+      ],
+      child: MaterialApp(
+        navigatorKey: navigator,
+        home: const Scaffold(),
+        builder: (context, child) => SessionRealtime(
+          navigatorKey: navigator,
+          reverb: reverb,
+          child: child!,
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Allow pop-up notifications?'), findsOneWidget);
+    await tester.tap(find.text('Allow'));
+    await tester.pumpAndSettle();
+    expect(local.permissionRequests, 1);
+    expect(alerts.optedIn, isTrue);
+    expect(alerts.enabled, isFalse);
+
+    local.granted = true;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(alerts.enabled, isTrue);
+    expect(find.text('Allow pop-up notifications?'), findsNothing);
+
+    await alerts.setEnabled(false);
+    final reloaded = NotificationAlertProvider(service: local);
+    await reloaded.refreshPermission();
+    expect(reloaded.optedIn, isFalse);
+    expect(reloaded.needsPrompt, isFalse);
+    expect(reloaded.enabled, isFalse);
+    await tester.pumpWidget(const SizedBox());
+    alerts.dispose();
+    reloaded.dispose();
+  });
+
+  testWidgets('alerts for incoming messages and new unread notifications',
+      (tester) async {
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setBool(AppConfig.popupNotificationsPreferenceKey, true);
+    final local = _LocalNotifications();
+    final alerts = NotificationAlertProvider(service: local);
+    final reverb = _Realtime();
+    final inbox = _Messages();
+    final notifications = _Notifications()
+      ..rows = [_notificationRow(1, 'Existing notification')];
+    final badges = BadgeProvider();
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider(
+            create: (_) => MessageProvider(messageService: inbox)),
+        ChangeNotifierProvider(
+          create: (_) =>
+              NotificationProvider(notificationService: notifications),
+        ),
+        ChangeNotifierProvider.value(value: badges),
+        ChangeNotifierProvider.value(value: alerts),
+      ],
+      child: SessionRealtime(reverb: reverb, child: const SizedBox()),
+    ));
+    await tester.pump();
+
+    Future<void> flushEvents() async {
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump();
+    }
+
+    reverb.subscribed!(null);
+    await flushEvents();
+    expect(notifications.listRequests, 1);
+    expect(local.posted, isEmpty);
+
+    reverb.event!(ReverbService.messageSent, '12', {
+      'message': {'id': 91, 'sender_user_id': '7', 'body': 'My reply'},
+    });
+    reverb.event!(ReverbService.messageSent, '12', {
+      'message': {'id': 92, 'sender_user_id': 8, 'body': 'Incoming reply'},
+    });
+    reverb.event!(ReverbService.conversationRead, '12', null);
+    notifications.rows = [
+      _notificationRow(2, 'New order'),
+      _notificationRow(1, 'Existing notification', read: true),
+    ];
+    reverb.event!(ReverbService.notificationsChanged, null, null);
+    await flushEvents();
+    expect(local.posted, [
+      ('New message', 'Incoming reply'),
+      ('New order', 'Order update'),
+    ]);
+    expect(badges.unreadNotifications, 9);
+
+    reverb.event!(ReverbService.notificationsChanged, null, null);
+    await flushEvents();
+    expect(local.posted, hasLength(2));
+
+    inbox.rows = [
+      ConversationModel(
+        id: 12,
+        shopId: 5,
+        shopName: 'Farm',
+        avatarUrl: null,
+        lastMessage: 'Confirmed through the inbox',
+        lastMessageSide: 'incoming',
+        unread: true,
+      ),
+    ];
+    reverb.event!(ReverbService.messageSent, '12', {
+      'message': {'id': 93},
+    });
+    await flushEvents();
+    expect(local.posted.last, ('New message', 'Confirmed through the inbox'));
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    notifications.rows = [_notificationRow(3, 'Background arrival')];
+    reverb.event!(ReverbService.notificationsChanged, null, null);
+    reverb.event!(ReverbService.messageSent, '12', {
+      'message': {'id': 94, 'sender_user_id': 8},
+    });
+    await flushEvents();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await flushEvents();
+    expect(local.posted, hasLength(3));
+
+    notifications.rows = [_notificationRow(4, 'Reconnect catch-up')];
+    reverb.subscribed!(null);
+    await flushEvents();
+    expect(local.posted, hasLength(3));
+
+    await alerts.setEnabled(false);
+    final listRequests = notifications.listRequests;
+    final inboxRequests = inbox.inboxRequests;
+    reverb.event!(ReverbService.notificationsChanged, null, null);
+    reverb.event!(ReverbService.messageSent, '12', {
+      'message': {'id': 95, 'sender_user_id': 8},
+    });
+    await flushEvents();
+    expect(local.posted, hasLength(3));
+    expect(local.clearRequests, 1);
+    expect(inbox.inboxRequests, inboxRequests + 1);
+    expect(notifications.listRequests, listRequests);
+    expect(badges.unreadNotifications, 9);
+
+    await alerts.setEnabled(true);
+    await flushEvents();
+    final oldEvent = reverb.event!;
+    final pending = Completer<Map<String, dynamic>>();
+    notifications.nextList = pending.future;
+    reverb.event!(ReverbService.notificationsChanged, null, null);
+    await flushEvents();
+    await ApiService.clearToken();
+    pending.complete(_Notifications.response([
+      _notificationRow(5, 'Old account arrival'),
+    ]));
+    oldEvent(ReverbService.messageSent, '12', {
+      'message': {'id': 98, 'sender_user_id': 8},
+    });
+    await flushEvents();
+    expect(local.posted, hasLength(3));
+    expect(badges.unreadNotifications, 0);
+    expect(
+        preferences.getBool(AppConfig.popupNotificationsPreferenceKey), isTrue);
+
+    await tester.pumpWidget(const SizedBox());
+    alerts.dispose();
     badges.dispose();
   });
 }
@@ -458,6 +665,7 @@ Map<String, dynamic> _thread(dynamic id) => {
 class _Messages extends MessageService {
   int inboxRequests = 0;
   int threadRequests = 0;
+  List<ConversationModel> rows = [];
   Future<Map<String, dynamic>>? nextThread;
 
   @override
@@ -465,7 +673,7 @@ class _Messages extends MessageService {
     inboxRequests++;
     return {
       'success': true,
-      'data': ConversationListResponse(conversations: [], unreadCount: 3)
+      'data': ConversationListResponse(conversations: rows, unreadCount: 3)
     };
   }
 
@@ -483,6 +691,21 @@ class _Messages extends MessageService {
 class _Notifications extends NotificationService {
   int listRequests = 0;
   bool failList = false;
+  List<Map<String, Object?>>? rows;
+  Future<Map<String, dynamic>>? nextList;
+
+  static Map<String, dynamic> response(
+    List<Map<String, Object?>> rows, {
+    int page = 1,
+  }) =>
+      {
+        'success': true,
+        'data': NotificationPaginatedResponse.fromJson({
+          'current_page': page,
+          'last_page': 2,
+          'data': rows,
+        }),
+      };
 
   @override
   Future<Map<String, dynamic>> fetchNotifications({
@@ -493,21 +716,8 @@ class _Notifications extends NotificationService {
   }) async {
     listRequests++;
     if (failList) return {'success': false};
-    return {
-      'success': true,
-      'data': NotificationPaginatedResponse.fromJson({
-        'current_page': page,
-        'last_page': 2,
-        'data': [
-          {
-            'id': page,
-            'user_id': 7,
-            'created_at': '2026-12-02T00:00:00Z',
-            'updated_at': '2026-12-02T00:00:00Z',
-          }
-        ],
-      }),
-    };
+    if (nextList case final pending?) return pending;
+    return response(rows ?? [_notificationRow(page, '')], page: page);
   }
 
   @override
@@ -515,17 +725,56 @@ class _Notifications extends NotificationService {
       {'success': true, 'data': 9};
 }
 
+Map<String, Object?> _notificationRow(
+  int id,
+  String title, {
+  bool read = false,
+}) =>
+    {
+      'id': id,
+      'user_id': 7,
+      'title': title,
+      'message': 'Order update',
+      'read': read,
+      'created_at': '2026-12-02T00:00:00Z',
+      'updated_at': '2026-12-02T00:00:00Z',
+    };
+
+class _LocalNotifications extends LocalNotificationService {
+  bool granted = true;
+  int permissionRequests = 0;
+  int clearRequests = 0;
+  final posted = <(String, String)>[];
+
+  @override
+  bool get isSupported => true;
+
+  @override
+  Future<bool> permissionGranted() async => granted;
+
+  @override
+  Future<void> requestPermission() async => permissionRequests++;
+
+  @override
+  Future<void> show({required String title, required String body}) async {
+    posted.add((title, body));
+  }
+
+  @override
+  Future<void> clearDelivered() async => clearRequests++;
+}
+
 class _Realtime extends ReverbService {
   String? userId;
   String? thread;
-  void Function(String, String?)? event;
+  ReverbEventCallback? event;
   void Function(String?)? subscribed;
   VoidCallback? riderListener;
 
   @override
   void start({
     required String userId,
-    required void Function(String, String?) onEvent,
+    required ReverbEventCallback onEvent,
     required void Function(String?) onSubscribed,
   }) {
     this.userId = userId;

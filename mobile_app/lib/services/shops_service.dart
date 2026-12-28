@@ -37,6 +37,9 @@ class ShopsService extends ApiService {
     return {
       "id": shop['id'],
       "agrivet_id": shop['agrivet_id'],
+      if (shop.containsKey('breeder_id')) "breeder_id": shop['breeder_id'],
+      if (shop['can_follow'] is bool) "can_follow": shop['can_follow'],
+      if (shop['is_following'] is bool) "is_following": shop['is_following'],
       "zone_id": shop['zone_id'],
       "shop_name": shop['shop_name'],
       "shop_description": shop['shop_description'],
@@ -56,19 +59,20 @@ class ShopsService extends ApiService {
     };
   }
 
-  /// Fetch shops from API with authentication
+  /// Fetch shops from the API for guests and signed-in customers.
   Future<List<Map<String, dynamic>>> _fetchShopsFromAPI({int? limit}) async {
     String url = ApiEndpoints.getShops;
     if (limit != null) {
       url = '$url?limit=$limit';
     }
 
+    final token = await ApiService.getToken();
     final response = await http.get(
       Uri.parse(url),
       headers: {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
-        'Authorization': 'Bearer ${await ApiService.getToken()}',
+        if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
       },
     ).timeout(
       Duration(seconds: 10),

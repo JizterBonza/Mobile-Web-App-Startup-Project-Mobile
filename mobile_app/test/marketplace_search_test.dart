@@ -15,9 +15,7 @@ import 'package:agriconnect/provider/shops_provider.dart';
 import 'package:agriconnect/screens/customer/customerDashboardScreen.dart';
 import 'package:agriconnect/screens/customer/farmDetailsScreen.dart';
 import 'package:agriconnect/screens/customer/farmGamefowlListingDetailScreen.dart';
-import 'package:agriconnect/screens/customer/nearby_stores_screen.dart';
 import 'package:agriconnect/screens/customer/productDetailScreen.dart';
-import 'package:agriconnect/screens/customer/shippingAddressScreen.dart';
 import 'package:agriconnect/screens/customer/shopScreen.dart';
 import 'package:agriconnect/services/api_service.dart';
 import 'package:agriconnect/services/farms_service.dart';
@@ -134,9 +132,13 @@ class _Featured extends FeaturedService {
 }
 
 class _DeniedLocation extends GeolocatorPlatform {
+  int permissionChecks = 0;
+
   @override
-  Future<LocationPermission> checkPermission() async =>
-      LocationPermission.deniedForever;
+  Future<LocationPermission> checkPermission() async {
+    permissionChecks++;
+    return LocationPermission.deniedForever;
+  }
 }
 
 Future<_SearchService> _show(WidgetTester tester,
@@ -228,23 +230,51 @@ void main() {
             'TEST_URL=https://example.test\nSTAGING_URL=https://example.test\nPROD_URL=https://example.test');
   });
 
-  testWidgets('guests can open nearby stores and return to store search',
+  testWidgets('guests see a store carousel without a location prompt',
       (tester) async {
     final previousLocation = GeolocatorPlatform.instance;
-    GeolocatorPlatform.instance = _DeniedLocation();
+    final location = _DeniedLocation();
+    GeolocatorPlatform.instance = location;
     addTearDown(() => GeolocatorPlatform.instance = previousLocation);
-    await _show(tester, dashboard: true);
-    final action = find.text('Use my location');
-    await tester.ensureVisible(action);
-    await tester.tap(action);
-    await tester.pumpAndSettle();
-    expect(find.byType(NearbyStoresScreen), findsOneWidget);
 
-    await tester.tap(find.text('Search stores'));
-    await tester.pumpAndSettle();
-    expect(find.byType(NearbyStoresScreen), findsNothing);
-    expect(tester.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus,
-        isTrue);
+    final storeRequests = <http.Request>[];
+    await http.runWithClient(() async {
+      await _show(tester, dashboard: true);
+
+      expect(storeRequests.single.url.path, '/api/shops');
+      expect(storeRequests.single.url.queryParameters, {'limit': '6'});
+      expect(storeRequests.single.headers['authorization'], isNull);
+      expect(location.permissionChecks, 0);
+      expect(find.text('Use my location'), findsNothing);
+      expect(find.text('Stores'), findsOneWidget);
+
+      final firstStore = find.text('First Store');
+      expect(firstStore, findsOneWidget);
+      final carousel =
+          find.ancestor(of: firstStore, matching: find.byType(PageView));
+      final controller = tester.widget<PageView>(carousel).controller!;
+      await tester.ensureVisible(carousel);
+      await tester.drag(carousel, const Offset(-300, 0));
+      await tester.pumpAndSettle();
+      expect(controller.page, greaterThan(0));
+      expect(find.text('Second Store').hitTestable(), findsOneWidget);
+    },
+        () => MockClient((request) async {
+              if (!request.url.path.startsWith('/api/shops')) {
+                return http.Response('{}', 404);
+              }
+              storeRequests.add(request);
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': [
+                    {'id': 1, 'shop_name': 'First Store'},
+                    {'id': 2, 'shop_name': 'Second Store'},
+                  ],
+                }),
+                200,
+              );
+            }));
   });
 
   testWidgets(
@@ -288,7 +318,7 @@ void main() {
             'success': true,
             'data': [
               for (final (index, name) in names.indexed)
-                {'id': 20 - index, 'shop_name': name, 'distance_km': index + 1},
+                {'id': 20 - index, 'shop_name': name},
             ],
           }),
           200,
@@ -308,6 +338,8 @@ void main() {
       expect(AppConfig.nearbyAgrivetRadiusKm, 25);
       expect(nearbyRequests.single.headers['authorization'], isNull);
       expect(nearbyRequests.single.headers['accept'], 'application/json');
+      expect(requestPaths, isNot(contains('/api/shops')));
+      expect(find.text('Use my location'), findsNothing);
       nearbyResponses.single
           .complete(shopResponse(['Zulu Store', 'Alpha Store']));
       await tester.pumpAndSettle();
@@ -338,19 +370,13 @@ void main() {
       addresses.selectAddress(unpinned);
       await tester.pumpAndSettle();
       expect(nearbyRequests, hasLength(3));
-      final selectAddress = find.text('Select delivery address');
-      expect(selectAddress, findsOneWidget);
+      expect(find.text('Stores'), findsOneWidget);
+      expect(find.text('General Store'), findsOneWidget);
       expect(find.text('Updated Pin Store'), findsNothing);
 
-      await tester.ensureVisible(selectAddress);
-      await tester.tap(selectAddress);
-      await tester.pumpAndSettle();
-      expect(find.byType(ShippingAddressScreen), findsOneWidget);
-      expect(find.byTooltip('Edit delivery address'), findsWidgets);
-      await tester.tap(find.text('Home delivery'));
-      await tester.tap(find.text('Use This Address'));
-      await tester.pumpAndSettle();
-      expect(addresses.selectedAddress?.id, 1);
+      addresses.selectAddress(home);
+      await tester.pump();
+      expect(find.text('General Store'), findsNothing);
       expect(nearbyRequests, hasLength(4));
       nearbyResponses.last.completeError(http.ClientException('offline'));
       await tester.pumpAndSettle();
@@ -365,7 +391,6 @@ void main() {
       expect(find.text('No stores found near this delivery address.'),
           findsOneWidget);
       expect(firstStore, findsNothing);
-      expect(requestPaths, isNot(contains('/api/shops')));
       expect(requestPaths, contains('/api/featured'));
 
       await tester.enterText(find.byType(TextField), 'kelso');
@@ -388,6 +413,9 @@ void main() {
                 final response = Completer<http.Response>();
                 nearbyResponses.add(response);
                 return response.future;
+              }
+              if (path == '/api/shops') {
+                return Future.value(shopResponse(['General Store']));
               }
               if (path == '/api/featured') {
                 return Future.value(http.Response(

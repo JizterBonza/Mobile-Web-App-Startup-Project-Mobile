@@ -1,9 +1,11 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 
 import '../../../constants/constants.dart';
+import '../../../models/breeder_post_image.dart';
 import '../../../services/api_service.dart';
+import '../../../widgets/breeder_post_access.dart';
+import '../../../widgets/breeder_post_gallery.dart';
+import '../../../widgets/breeder_post_reactions.dart';
 import 'breederCreatePost.dart';
 import 'breederPostDetails.dart';
 
@@ -47,17 +49,14 @@ class _BreederViewProfileState extends State<BreederViewProfile> {
     final result = await Navigator.of(context).push<BreederCreatePostResult>(
       MaterialPageRoute(builder: (_) => const BreederCreatePost()),
     );
-    if (!mounted || result == null || result.isDraft) return;
+    if (!mounted || result == null) return;
+    if (result.isDraft) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Draft saved.')));
+      return;
+    }
     setState(() {
-      _posts.insert(0, {
-        'authorName': _name?.trim().isNotEmpty == true ? _name : 'You',
-        'postedLabel': 'Just now',
-        'title': result.title,
-        'body': result.body,
-        'localMediaPath': result.media?.path,
-        'reactionCount': 0,
-        'commentCount': 0,
-      });
+      _posts.insert(0, result.cardPost);
     });
   }
 
@@ -92,11 +91,15 @@ class _BreederViewProfileState extends State<BreederViewProfile> {
                         background: Colors.white,
                         foreground: const Color(0xFF858891),
                       ),
-                      _roundButton(
-                        icon: Icons.add,
-                        onTap: _createPost,
-                        background: AppColors.brandPrimary,
-                        foreground: Colors.white,
+                      BreederPostAccess(
+                        builder: (context, allowed) => allowed == true
+                            ? _roundButton(
+                                icon: Icons.add,
+                                onTap: _createPost,
+                                background: AppColors.brandPrimary,
+                                foreground: Colors.white,
+                              )
+                            : const SizedBox.shrink(),
                       ),
                     ],
                   ),
@@ -239,12 +242,9 @@ class _ProfilePostCard extends StatelessWidget {
     final title = _text(['title']);
     final body = _text(['body', 'description']);
     final time = _text(['postedLabel', 'created_at'], 'Recently');
-    final localPath = _text(['localMediaPath']);
-    final mediaUrl = _text(['mediaUrl', 'media_url']);
+    final images = BreederPostImage.fromPost(post);
     return GestureDetector(
-      onTap: () => Navigator.of(context).push(MaterialPageRoute(
-        builder: (_) => BreederPostDetails(post: post),
-      )),
+      onTap: () => BreederPostDetails.open(context, post),
       child: Container(
         padding: const EdgeInsets.fromLTRB(10, 8, 10, 7),
         decoration: BoxDecoration(
@@ -279,35 +279,24 @@ class _ProfilePostCard extends StatelessWidget {
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(fontSize: 10, color: Color(0xFF777A82))),
-          const SizedBox(height: 5),
-          SizedBox(
-            width: double.infinity,
-            height: 105,
-            child: localPath.isNotEmpty
-                ? Image.file(File(localPath), fit: BoxFit.cover)
-                : mediaUrl.isNotEmpty
-                    ? Image.network(mediaUrl,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) =>
-                            const ColoredBox(color: Color(0xFFC7C7C7)))
-                    : const ColoredBox(color: Color(0xFFC7C7C7)),
-          ),
+          if (images.isNotEmpty) ...[
+            const SizedBox(height: 5),
+            BreederPostGallery(images: images),
+          ],
           const SizedBox(height: 5),
           Row(children: [
-            const Icon(Icons.favorite, size: 11, color: Color(0xFF737780)),
-            const SizedBox(width: 3),
-            Text('${post['reactionCount'] ?? post['reactions_count'] ?? 0}',
-                style: const TextStyle(fontSize: 11, color: Color(0xFF777A82))),
-            const SizedBox(width: 8),
-            const Icon(Icons.mode_comment_outlined,
-                size: 10, color: Color(0xFF737780)),
-            const SizedBox(width: 3),
-            Text('${post['commentCount'] ?? post['comments_count'] ?? 0}',
-                style: const TextStyle(fontSize: 11, color: Color(0xFF777A82))),
-            const SizedBox(width: 8),
-            const Expanded(
-                child: Text('Add Comment',
-                    style: TextStyle(fontSize: 11, color: Color(0xFF777A82)))),
+            BreederPostReactions(
+              post: post,
+              onComments: BreederPostDetails.hasThread(post)
+                  ? () => BreederPostDetails.open(context, post)
+                  : null,
+            ),
+            if (BreederPostDetails.canWrite(post))
+              TextButton(
+                onPressed: () =>
+                    BreederPostDetails.open(context, post, compose: true),
+                child: const Text('Add Comment'),
+              ),
           ]),
         ]),
       ),

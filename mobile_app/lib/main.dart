@@ -17,6 +17,7 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'provider/provider.dart';
 import 'models/order_status.dart';
+import 'provider/notification_alert_provider.dart';
 import 'widgets/app_update_gate.dart';
 import 'widgets/session_realtime.dart';
 
@@ -84,6 +85,7 @@ class MyApp extends StatelessWidget {
         ChangeNotifierProvider(create: (_) => ItemsProvider()),
         ChangeNotifierProvider(create: (_) => KlasrumProvider()),
         ChangeNotifierProvider(create: (_) => MessageProvider()),
+        ChangeNotifierProvider(create: (_) => NotificationAlertProvider()),
         ChangeNotifierProvider(create: (_) => NotificationProvider()),
         ChangeNotifierProvider(create: (_) => OrderStatusProvider()),
         ChangeNotifierProvider(create: (_) => OrdersProvider()),
@@ -94,6 +96,7 @@ class MyApp extends StatelessWidget {
         navigatorKey: navigatorKey,
         navigatorObservers: [riderOrdersRouteObserver],
         builder: (context, child) => SessionRealtime(
+          navigatorKey: navigatorKey,
           child: AppUpdateGate(
             navigatorKey: navigatorKey,
             child: child ?? const SizedBox.shrink(),

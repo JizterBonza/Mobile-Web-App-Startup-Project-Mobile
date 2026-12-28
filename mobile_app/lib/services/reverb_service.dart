@@ -13,6 +13,11 @@ import 'api_service.dart';
 import 'reverb_socket.dart' if (dart.library.io) 'reverb_socket_io.dart';
 
 typedef ReverbSocketFactory = WebSocketChannel Function(Uri uri, String origin);
+typedef ReverbEventCallback = void Function(
+  String event,
+  String? conversationId,
+  Map<String, dynamic>? data,
+);
 
 class ReverbService {
   ReverbService({
@@ -41,7 +46,7 @@ class ReverbService {
 
   PusherChannelsClient? _client;
   StreamSubscription<PusherChannelsClientLifeCycleState>? _lifecycle;
-  void Function(String event, String? conversationId)? _onEvent;
+  ReverbEventCallback? _onEvent;
   void Function(String? conversationId)? _onSubscribed;
   String? _accountChannel;
   String? _conversationId;
@@ -50,7 +55,7 @@ class ReverbService {
 
   void start({
     required String userId,
-    required void Function(String event, String? conversationId) onEvent,
+    required ReverbEventCallback onEvent,
     required void Function(String? conversationId) onSubscribed,
   }) {
     stop();
@@ -191,9 +196,14 @@ class ReverbService {
             return;
           }
           final data = message.tryGetDataAsMap();
-          final id = conversationId ?? data?['conversation_id']?.toString();
+          final conversation = data?['conversation'];
+          final id = conversationId ??
+              (data?['conversation_id'] ??
+                      data?['conversationId'] ??
+                      (conversation is Map ? conversation['id'] : null))
+                  ?.toString();
           if (id != null && !_rememberEvent(event, id, data)) return;
-          _onEvent?.call(event, id);
+          _onEvent?.call(event, id, data);
         }),
       channel.whenSubscriptionSucceeded().listen((_) {
         if (!isCurrent()) return;
@@ -213,8 +223,10 @@ class ReverbService {
 
   bool _rememberEvent(String event, String id, Map<String, dynamic>? data) {
     final message = data?['message'];
+    final messageId =
+        (message is Map ? message['id'] : null) ?? data?['message_id'];
     final eventId = switch (event) {
-      messageSent when message is Map => message['id']?.toString(),
+      messageSent => messageId?.toString(),
       conversationRead when data?['last_read_at'] != null =>
         '${data?['reader_user_id']}:${data?['last_read_at']}',
       _ => null,

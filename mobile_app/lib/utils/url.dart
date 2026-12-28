@@ -1,10 +1,10 @@
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 
 class Url {
-  static String getUrl() {
-    // return dotenv.env['TEST_URL']!;
-    // return dotenv.env['STAGING_URL']!;
-    // return dotenv.env['DEV_URL']!;
-    return dotenv.env['PROD_URL']!;
-  }
+  static const _environmentKey = 'TEST_URL';
+
+  static String getUrl() => dotenv.env[_environmentKey]!;
+
+  static bool isProduction([String environmentKey = _environmentKey]) =>
+      environmentKey == 'PROD_URL';
 }

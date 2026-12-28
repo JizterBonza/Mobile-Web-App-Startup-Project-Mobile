@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 import '../../constants/constants.dart';
+import '../../models/selling_option.dart';
 import '../../provider/provider.dart';
 import '../../services/cart_services.dart';
 import '../../services/favorite_services.dart';
@@ -13,6 +14,7 @@ import '../../utils/item_display_price.dart';
 import '../../utils/manila_time.dart';
 import '../../utils/snackbar_helper.dart';
 import '../../utils/url.dart';
+import '../../widgets/selling_option_cards.dart';
 import '../../widgets/skeletons/app_skeletons.dart';
 import 'cartScreenV2.dart';
 import 'checkOutScreen.dart';
@@ -41,22 +43,21 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
   int _quantity = 1;
   int? _selectedSellingOptionId;
 
-  List<Map<String, dynamic>> get _sellingOptions {
-    final raw = _currentProduct?['selling_options'];
-    if (raw is! List) return [];
-    return raw.whereType<Map>().map((option) => Map<String, dynamic>.from(option)).toList();
-  }
-
-  Map<String, dynamic>? get _sellingOption {
-    final options = _sellingOptions;
+  SellingOption? _selectedSellingOption(List<SellingOption> options) {
     if (options.length == 1) return options.first;
     for (final option in options) {
-      if (option['id'] == _selectedSellingOptionId) return option;
+      if (option.id == _selectedSellingOptionId) return option;
     }
     return null;
   }
 
-  int? get _sellingOptionId => _sellingOption?['id'] as int?;
+  int? get _sellingOptionId {
+    final details =
+        context.read<ItemsProvider>().getItemReviews(widget.productId);
+    return _selectedSellingOption(
+      SellingOption.forItem(product: _currentProduct, details: details),
+    )?.id;
+  }
 
   bool _matchesCartOption(Map<String, dynamic> line) =>
       line['item_id']?.toString() == widget.productId.toString() &&
@@ -463,19 +464,24 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
-    context.watch<ItemsProvider>();
+    final itemDetails =
+        context.watch<ItemsProvider>().getItemReviews(widget.productId);
     final product = _currentProduct;
+    final sellingOptions =
+        SellingOption.forItem(product: product, details: itemDetails);
+    final option = _selectedSellingOption(sellingOptions);
+    final requiresOption = (itemDetails?['requires_selling_option'] ??
+            product?['requires_selling_option']) ==
+        true;
 
     final productName = product?['item_name'] ?? 'Product';
     final displayPrice = ItemDisplayPrice.fromItem(product);
-    final option = _sellingOption;
-    final productPrice = _parsePrice(option?['effective_price'] ?? displayPrice.price);
-    final regularPrice = option == null
-        ? displayPrice.strikethrough
-        : (_parsePrice(option['list_price']) > productPrice ? _parsePrice(option['list_price']) : null);
+    final productPrice = option?.price ?? _parsePrice(displayPrice.price);
+    final regularPrice =
+        option == null ? displayPrice.strikethrough : option.regularPrice;
     final productDescription = product?['item_description']?.toString() ?? '';
-    final productStock = _sellingOptions.isNotEmpty || product?['requires_selling_option'] == true
-        ? _parseStock(option?['available_quantity'])
+    final productStock = sellingOptions.isNotEmpty || requiresOption
+        ? option?.availableQuantity ?? 0
         : _parseStock(product?['item_quantity']);
     final images = _resolveProductImages(product);
     final categoryName = _resolveCategoryName(context, product);
@@ -609,7 +615,19 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
                                 height: 1.2,
                               ),
                             ),
-                            if (variants.isNotEmpty) ...[
+                            if (sellingOptions.isNotEmpty) ...[
+                              const SizedBox(height: 16),
+                              SellingOptionCards(
+                                options: sellingOptions,
+                                selectedId: option?.id,
+                                onSelected: _isAddingToCart || _isBuyingNow
+                                    ? null
+                                    : (id) => setState(() {
+                                          _selectedSellingOptionId = id;
+                                          _quantity = 1;
+                                        }),
+                              ),
+                            ] else if (variants.isNotEmpty) ...[
                               const SizedBox(height: 16),
                               _buildVariantChips(variants),
                             ],
@@ -1791,7 +1809,6 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
     }
     final actionsBusy = _isAddingToCart || _isBuyingNow;
     final canAct = inStock && _categoriesReady && !actionsBusy;
-    final sellingOptions = _sellingOptions;
 
     return Container(
       decoration: BoxDecoration(
@@ -1809,27 +1826,6 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (sellingOptions.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                child: DropdownButtonFormField<int>(
-                  value: _sellingOptionId,
-                  isExpanded: true,
-                  decoration: const InputDecoration(labelText: 'Selling option'),
-                  items: sellingOptions.map((option) {
-                    final available = _parseStock(option['available_quantity']) > 0;
-                    return DropdownMenuItem<int>(
-                      value: option['id'] as int,
-                      enabled: available,
-                      child: Text(available ? option['label'].toString() : "${option['label']} (sold out)"),
-                    );
-                  }).toList(),
-                  onChanged: actionsBusy ? null : (id) => setState(() {
-                    _selectedSellingOptionId = id;
-                    _quantity = 1;
-                  }),
-                ),
-              ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
               child: Row(

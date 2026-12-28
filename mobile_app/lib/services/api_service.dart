@@ -6,6 +6,7 @@ import 'package:http_parser/http_parser.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:hive_flutter/hive_flutter.dart';
+import '../constants/constants.dart';
 import '../utils/api_endpoints.dart';
 import '../utils/manila_time.dart';
 import 'order_status_service.dart';
@@ -453,7 +454,7 @@ class ApiService {
         _tokenKey: token,
         if (persistRefreshToken) _refreshTokenKey: refreshToken,
         _tokenExpiresAtKey: expiresAt,
-        _userTypeKey: userType,
+        _userTypeKey: userType?.trim(),
         _userIdKey: userId,
         _userNameKey: userName,
         _userEmailKey: userEmail,
@@ -469,6 +470,8 @@ class ApiService {
           for (final entry in values.entries)
             if (entry.value?.isNotEmpty == true)
               prefs.setString(entry.key, entry.value!),
+          if (refreshRevision == null && userType?.trim().isNotEmpty != true)
+            prefs.remove(_userTypeKey),
           if (sawUserDetail && profileImageUrl?.isNotEmpty != true)
             prefs.remove(_profileImageUrlKey),
         ]);
@@ -907,7 +910,9 @@ class ApiService {
       final savedLogin = prefs.getString(_savedLoginKey);
       final savedLoginType = prefs.getString(_savedLoginTypeKey);
 
-      await prefs.clear();
+      final userKeys = prefs.getKeys()
+        ..remove(AppConfig.popupNotificationsPreferenceKey);
+      await Future.wait(userKeys.map(prefs.remove));
 
       if (rememberMe) {
         await prefs.setBool(_rememberMeKey, true);

@@ -55,15 +55,34 @@ class NotificationProvider with ChangeNotifier {
   }) =>
       _fetchNotifications(type: type, category: category, refresh: refresh);
 
-  Future<void> refreshOpenList() => _fetchNotifications(silent: true);
+  Future<List<NotificationModel>?> refreshOpenList({
+    bool includeSnapshot = false,
+  }) async {
+    if (_listOwners.isNotEmpty) return _fetchNotifications(silent: true);
+    if (!includeSnapshot) return null;
 
-  Future<void> _fetchNotifications({
+    final revision = ApiService.sessionRevision;
+    try {
+      final result = await _notificationService.fetchNotifications(page: 1);
+      final page = result['data'];
+      if (revision == ApiService.sessionRevision &&
+          result['success'] == true &&
+          page is NotificationPaginatedResponse) {
+        return page.notifications;
+      }
+    } catch (_) {
+      return null;
+    }
+    return null;
+  }
+
+  Future<List<NotificationModel>?> _fetchNotifications({
     String? type,
     String? category,
     bool refresh = false,
     bool silent = false,
   }) async {
-    if (silent && _listOwners.isEmpty) return;
+    if (silent && _listOwners.isEmpty) return null;
     final revision = ApiService.sessionRevision;
     final request = ++_pageRequest;
     final listRevision = _listRevision;
@@ -91,18 +110,21 @@ class NotificationProvider with ChangeNotifier {
         type: type,
         category: category,
       );
-      if (!isCurrent() || (silent && listRevision != _listRevision)) return;
+      if (!isCurrent()) return null;
 
       if (result['success'] == true && result['data'] != null) {
         final page = result['data'] as NotificationPaginatedResponse;
-        _notifications = page.notifications;
-        _currentPage = page.currentPage;
-        _lastPage = page.lastPage;
-        _total = page.total;
-        _hasMorePages = page.hasMorePages;
-        _error = null;
-        updated = true;
-      } else if (!silent || wasLoading) {
+        if (!silent || listRevision == _listRevision) {
+          _notifications = page.notifications;
+          _currentPage = page.currentPage;
+          _lastPage = page.lastPage;
+          _total = page.total;
+          _hasMorePages = page.hasMorePages;
+          _error = null;
+          updated = true;
+        }
+        return List.of(page.notifications);
+      } else if (!silent || (listRevision == _listRevision && wasLoading)) {
         _error = result['message'] ?? 'Failed to fetch notifications';
       }
     } catch (e) {
@@ -111,9 +133,12 @@ class NotificationProvider with ChangeNotifier {
       if (isCurrent()) {
         _refreshingList = false;
         _isLoading = false;
-        if (updated || !silent || wasLoading || wasLoadingMore) notifyListeners();
+        if (updated || !silent || wasLoading || wasLoadingMore) {
+          notifyListeners();
+        }
       }
     }
+    return null;
   }
 
   /// Load more notifications (pagination)
