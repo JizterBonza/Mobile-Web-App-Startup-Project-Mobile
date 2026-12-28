@@ -106,7 +106,9 @@ class _CartScreenV2State extends State<CartScreenV2> {
         shopData = zoneData.shops[shopIndex];
       }
 
-      final stock = int.tryParse(item['item_quantity'].toString()) ?? 0;
+      final stock = cartItem['selling_option_available'] == false
+          ? 0
+          : int.tryParse(item['item_quantity'].toString()) ?? 0;
       final quantity = cartItem['quantity'] is int
           ? cartItem['quantity'] as int
           : int.tryParse(cartItem['quantity'].toString()) ?? 1;
@@ -114,7 +116,11 @@ class _CartScreenV2State extends State<CartScreenV2> {
       shopData.items.add(ItemData(
         id: cartItem['id'].toString(),
         itemId: (item['id'] ?? cartItem['item_id']).toString(),
-        name: item['item_name']?.toString() ?? 'Unknown Item',
+        name: [
+          item['item_name']?.toString() ?? 'Unknown Item',
+          if (cartItem['selling_option_label'] != null) cartItem['selling_option_label'].toString(),
+        ].join(' · '),
+        sellingOptionId: int.tryParse(cartItem['item_selling_option_id'].toString()),
         pricing: CartItemPricing.fromCartMap(cartItem),
         stock: stock,
         quantity: quantity,
@@ -401,6 +407,7 @@ class _CartScreenV2State extends State<CartScreenV2> {
             'quantity': item.quantity,
             'price_snapshot': item.pricing.priceSnapshot.toStringAsFixed(2),
             'item_name': item.name,
+            if (item.sellingOptionId != null) 'item_selling_option_id': item.sellingOptionId,
             'item_quantity': item.stock.toString(),
             'is_gamefowl': item.isGamefowl,
             if (item.imageUrl != null) 'item_images': item.imageUrl,
@@ -1132,6 +1139,7 @@ class ShopData {
 class ItemData {
   final String id;
   final String? cartId;
+  final int? sellingOptionId;
   final String itemId;
   final String name;
   final CartItemPricing pricing;
@@ -1144,6 +1152,7 @@ class ItemData {
   ItemData({
     required this.id,
     this.cartId,
+    this.sellingOptionId,
     required this.itemId,
     required this.name,
     required this.pricing,

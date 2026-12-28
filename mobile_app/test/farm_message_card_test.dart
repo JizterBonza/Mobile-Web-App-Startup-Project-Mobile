@@ -66,9 +66,6 @@ class _ThreadProvider extends MessageProvider {
   }
 
   @override
-  Future<void> startLiveUpdates() async {}
-
-  @override
   void clearActiveThread({bool notify = true}) {}
 }
 

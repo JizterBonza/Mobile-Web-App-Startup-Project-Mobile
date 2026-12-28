@@ -32,18 +32,11 @@ class _ShippingAddressScreenState extends State<ShippingAddressScreen> {
   Future<void> _loadAddresses() async {
     final addressProvider = context.read<AddressProvider>();
     await addressProvider.fetchAddresses();
+    if (!mounted || _selectedAddressId != null) return;
 
-    // Select the default address initially
-    if (addressProvider.defaultAddress != null && _selectedAddressId == null) {
-      setState(() {
-        _selectedAddressId = addressProvider.defaultAddress!.id;
-      });
-    } else if (addressProvider.addresses.isNotEmpty &&
-        _selectedAddressId == null) {
-      setState(() {
-        _selectedAddressId = addressProvider.addresses.first.id;
-      });
-    }
+    final initialId = addressProvider.selectedAddress?.id ??
+        addressProvider.defaultAddress?.id;
+    if (initialId != null) setState(() => _selectedAddressId = initialId);
   }
 
   void _selectAddress(int addressId) {
@@ -375,57 +368,71 @@ class _ShippingAddressScreenState extends State<ShippingAddressScreen> {
                 // Header row with label and badges
                 Row(
                   children: [
-                    // Address label with icon
-                    Container(
-                      padding:
-                          EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                      decoration: BoxDecoration(
-                        color:
-                            _getLabelColor(address['label']).withOpacity(0.1),
-                        borderRadius: BorderRadius.circular(20),
-                      ),
+                    Expanded(
                       child: Row(
-                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(
-                            _getLabelIcon(address['label']),
-                            size: 16,
-                            color: _getLabelColor(address['label']),
-                          ),
-                          SizedBox(width: 6),
-                          Text(
-                            address['label'] ?? 'Address',
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              color: _getLabelColor(address['label']),
+                          Flexible(
+                              child: Container(
+                            padding: EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: _getLabelColor(address['label'])
+                                  .withOpacity(0.1),
+                              borderRadius: BorderRadius.circular(20),
                             ),
-                          ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  _getLabelIcon(address['label']),
+                                  size: 16,
+                                  color: _getLabelColor(address['label']),
+                                ),
+                                SizedBox(width: 6),
+                                Flexible(
+                                  child: Text(
+                                    address['label'] ?? 'Address',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                      color: _getLabelColor(address['label']),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          )),
+                          SizedBox(width: 8),
+                          // Default badge
+                          if (isDefault)
+                            Container(
+                              padding: EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: AppColors.brandPrimary,
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Text(
+                                'Default',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
                         ],
                       ),
                     ),
-                    SizedBox(width: 8),
-                    // Default badge
-                    if (isDefault)
-                      Container(
-                        padding:
-                            EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: AppColors.brandPrimary,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Text(
-                          'Default',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
-                    Spacer(),
                     // Selection indicator or menu
-                    if (widget.isSelectionMode)
+                    if (widget.isSelectionMode) ...[
+                      IconButton(
+                        onPressed: () => _editAddress(address),
+                        icon: const Icon(Icons.edit_outlined),
+                        tooltip: 'Edit delivery address',
+                      ),
                       Container(
                         width: 24,
                         height: 24,
@@ -448,8 +455,8 @@ class _ShippingAddressScreenState extends State<ShippingAddressScreen> {
                                 color: Colors.white,
                               )
                             : null,
-                      )
-                    else
+                      ),
+                    ] else
                       PopupMenuButton<String>(
                         onSelected: (value) async {
                           if (value == 'Edit') {

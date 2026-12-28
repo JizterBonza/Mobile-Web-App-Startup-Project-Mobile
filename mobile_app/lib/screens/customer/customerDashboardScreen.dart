@@ -10,6 +10,7 @@ import '../../services/api_service.dart';
 import '../../services/farms_service.dart';
 import '../../services/featured_service.dart';
 import '../../services/favorite_services.dart';
+import '../../services/shops_service.dart';
 import '../../provider/provider.dart';
 import '../../utils/auth_guard.dart';
 import '../../utils/customer_nav.dart';
@@ -56,9 +57,14 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
 
   bool _isLoadingKlasrum = true;
 
-  List<Map<String, dynamic>> _suggestedStores = [];
+  final _shopsService = ShopsService();
+  late final AddressProvider _addressProvider;
+  List<Map<String, dynamic>> _stores = [];
+  ({int? id, double? latitude, double? longitude})? _storeAddress;
+  int _storeRequest = 0;
+  bool _storeAddressReady = false;
   bool _isLoadingStores = true;
-  String? _storeError;
+  Object? _storeError;
 
   late final FarmsService _farmsService;
   List<Map<String, dynamic>> _farms = [];
@@ -77,7 +83,7 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
   List<Map<String, dynamic>> _categories = [];
 
   final PageController _storesPageController =
-      PageController(viewportFraction: 0.84);
+      PageController(viewportFraction: 0.84, keepPage: false);
 
   final PageController _farmsPageController =
       PageController(viewportFraction: 0.84);
@@ -138,6 +144,9 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
     );
 
     _searchItemsProvider = context.read<ItemsProvider>();
+    _addressProvider = context.read<AddressProvider>();
+    _addressProvider.addListener(_onStoreAddressChanged);
+    ApiService.sessionChanges.addListener(_onStoreSessionChanged);
     _searchController.addListener(_onSearchChanged);
     _searchFocus.addListener(_onSearchFocusChanged);
 
@@ -155,9 +164,10 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
   }
 
   Future<void> _initializeDashboard() async {
+    if (!mounted) return;
     await Future.wait([
       _loadUserName(),
-      _loadSuggestedStores(),
+      _loadStoreAddress(),
       _loadFarms(),
       _loadKlasrumFeatured(),
       _loadProducts(),
@@ -255,7 +265,6 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
     );
 
     await messages.fetchUnreadCount();
-    messages.startLiveUpdates();
   }
 
   void _clearBadges() {
@@ -692,45 +701,100 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
     });
   }
 
-  Future<void> _loadSuggestedStores({
-    bool useCache = true,
-  }) async {
-    if (!mounted) return;
-
+  void _onStoreSessionChanged() {
+    ++_storeRequest;
+    _storeAddressReady = false;
     setState(() {
-      _isLoadingStores = true;
+      _storeAddress = null;
+      _stores = [];
+      _currentStorePage = 0;
       _storeError = null;
+      _isLoadingStores = !ApiService.sessionChanging;
     });
+    if (ApiService.sessionChanging) {
+      _addressProvider.clearCache();
+    } else {
+      unawaited(_loadStoreAddress());
+    }
+  }
+
+  Future<void> _loadStoreAddress() async {
+    if (ApiService.sessionChanging) {
+      setState(() => _isLoadingStores = false);
+      return;
+    }
+    final revision = ApiService.sessionRevision;
+    bool isCurrent() => mounted && revision == ApiService.sessionRevision;
+    final token = await ApiService.getToken();
+    if (!isCurrent()) return;
+    if (token != null && token.isNotEmpty) {
+      await _addressProvider.fetchAddresses();
+    } else {
+      _addressProvider.clearCache();
+    }
+    if (!isCurrent()) return;
+    _storeAddressReady = true;
+    await _loadStores();
+  }
+
+  ({int? id, double? latitude, double? longitude})? get _selectedStoreAddress {
+    final address = _addressProvider.selectedAddress;
+    if (address == null) return null;
+    final latitude = address.latitude;
+    final longitude = address.longitude;
+    return (
+      id: address.id,
+      latitude: latitude != null && latitude >= -90 && latitude <= 90
+          ? latitude
+          : null,
+      longitude: longitude != null && longitude >= -180 && longitude <= 180
+          ? longitude
+          : null,
+    );
+  }
+
+  bool get _hasStoreCoordinates =>
+      _storeAddress?.latitude != null && _storeAddress?.longitude != null;
+
+  void _onStoreAddressChanged() {
+    if (_storeAddressReady && _storeAddress != _selectedStoreAddress) {
+      unawaited(_loadStores());
+    }
+  }
+
+  Future<void> _loadStores() async {
+    if (!_storeAddressReady) return;
+    final request = ++_storeRequest;
+    final address = _selectedStoreAddress;
+    final latitude = address?.latitude;
+    final longitude = address?.longitude;
+    setState(() {
+      _storeAddress = address;
+      _stores = [];
+      _currentStorePage = 0;
+      _storeError = null;
+      _isLoadingStores = true;
+    });
+    if (_storesPageController.hasClients) _storesPageController.jumpToPage(0);
 
     try {
-      final shopsProvider = Provider.of<ShopsProvider>(
-        context,
-        listen: false,
-      );
-
-      await shopsProvider.fetchShops(
-        useCache: useCache,
-        limit: 6,
-      );
-
-      if (!mounted) return;
-
+      final stores = latitude != null && longitude != null
+          ? await _shopsService.fetchNearbyShops(
+              latitude: latitude,
+              longitude: longitude,
+              radiusKm: AppConfig.nearbyAgrivetRadiusKm,
+            )
+          : await _shopsService.fetchShops(limit: 6);
+      if (!mounted || _storeRequest != request) return;
       setState(() {
-        _suggestedStores = shopsProvider.shops;
-        _isLoadingStores = shopsProvider.isLoading;
-        _storeError = shopsProvider.error;
-      });
-    } catch (e) {
-      debugPrint(
-        'Error loading stores: $e',
-      );
-
-      if (!mounted) return;
-
-      setState(() {
-        _suggestedStores = [];
+        _stores = stores;
         _isLoadingStores = false;
-        _storeError = e.toString();
+      });
+    } catch (error) {
+      if (!mounted || _storeRequest != request) return;
+      setState(() {
+        _isLoadingStores = false;
+        _storeError = error;
       });
     }
   }
@@ -1009,6 +1073,11 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
       case SearchResultType.shop:
         screen = ShopScreen(
             shopId: data['shop_id'] ?? data['id'], shopName: suggestion.title);
+      case SearchResultType.farm:
+        screen = FarmDetailsScreen(
+            farmId: data['farm_id'] ?? data['id'],
+            farmName: suggestion.title,
+            farmsService: _farmsService);
       case SearchResultType.gamefowl:
         screen = FarmGamefowlListingDetailScreen(
             listingId: data['listing_id'] ?? data['id'],
@@ -1093,9 +1162,7 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
   Future<void> _onRefresh() async {
     await Future.wait([
       _loadUserName(),
-      _loadSuggestedStores(
-        useCache: false,
-      ),
+      if (_storeAddressReady) _loadStores(),
       _loadFarms(),
       _loadKlasrumFeatured(),
       _loadProducts(
@@ -1490,6 +1557,7 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
             .where((item) => item['id'] != null || item['item_id'] != null)
             .map(SearchSuggestion.fromItem),
         ...results.shops.map(SearchSuggestion.fromHit),
+        ...results.farms.map(SearchSuggestion.fromHit),
         ...results.gamefowl.map(SearchSuggestion.fromHit),
       ],
       onDismissed: _dismissSuggestionSearch,
@@ -1915,12 +1983,14 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
             ),
           ),
           const SizedBox(width: 7),
-          Text(
-            title,
-            style: const TextStyle(
-              fontSize: 17,
-              fontWeight: FontWeight.w800,
-              color: Color(0xFF242424),
+          Expanded(
+            child: Text(
+              title,
+              style: const TextStyle(
+                fontSize: 17,
+                fontWeight: FontWeight.w800,
+                color: Color(0xFF242424),
+              ),
             ),
           ),
         ],
@@ -1933,15 +2003,29 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _buildSectionTitle(
-          title: 'Stores Near You',
+          title: _hasStoreCoordinates ? 'Stores Near You' : 'Stores',
           iconPath: 'assets/icons/near-stores.svg',
           iconColor: const Color(0xFF4D9D45),
         ),
         const SizedBox(height: 10),
         if (_isLoadingStores)
           _buildStoreLoading()
-        else if (_suggestedStores.isEmpty)
-          _buildEmptyStoreState()
+        else if (_storeError is NearbyShopsValidationException)
+          _buildStoreState('Check your delivery address to find nearby stores.')
+        else if (_storeError != null)
+          _buildStoreState(
+            _hasStoreCoordinates
+                ? 'Could not load nearby stores.'
+                : 'Could not load stores.',
+            actionLabel: 'Retry',
+            onPressed: _loadStores,
+          )
+        else if (_stores.isEmpty)
+          _buildStoreState(
+            _hasStoreCoordinates
+                ? 'No stores found near this delivery address.'
+                : 'No stores found.',
+          )
         else
           Column(
             children: [
@@ -2264,7 +2348,7 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
       child: PageView.builder(
         controller: controller,
         padEnds: false,
-        itemCount: _suggestedStores.length,
+        itemCount: _stores.length,
         onPageChanged: onPageChanged,
         itemBuilder: (
           context,
@@ -2276,7 +2360,7 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
               right: 16,
             ),
             child: _buildStoreCard(
-              _suggestedStores[index],
+              _stores[index],
             ),
           );
         },
@@ -2601,11 +2685,14 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
         if (products.isNotEmpty) _buildProductMatchesSection(),
         if (results.shops.isNotEmpty)
           _buildSearchHitSection(SearchResultType.shop, results.shops),
+        if (results.farms.isNotEmpty)
+          _buildSearchHitSection(SearchResultType.farm, results.farms),
         if (results.gamefowl.isNotEmpty)
           _buildSearchHitSection(SearchResultType.gamefowl, results.gamefowl),
         if (!_committingSearch &&
             products.isEmpty &&
             results.shops.isEmpty &&
+            results.farms.isEmpty &&
             results.gamefowl.isEmpty)
           Padding(
               padding: const EdgeInsets.all(16),
@@ -2902,7 +2989,7 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
     }
     final id = product['shop_id'] ?? product['store_id'];
     if (id != null) {
-      for (final store in _suggestedStores) {
+      for (final store in _stores) {
         if ((store['id'] ?? store['shop_id'])?.toString() == id.toString()) {
           return _cardText(store['shop_name'] ?? store['name']);
         }
@@ -3580,26 +3667,35 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
     );
   }
 
-  Widget _buildEmptyStoreState() {
+  Widget _buildStoreState(
+    String message, {
+    String? actionLabel,
+    VoidCallback? onPressed,
+  }) {
     return Padding(
       padding: const EdgeInsets.symmetric(
         horizontal: 16,
       ),
       child: Container(
-        height: 140,
+        constraints: const BoxConstraints(minHeight: 140),
+        width: double.infinity,
+        padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
           color: Colors.white,
           borderRadius: BorderRadius.circular(16),
         ),
         child: Center(
-          child: Text(
-            _storeError != null
-                ? 'Failed to load stores'
-                : 'No stores available',
-            style: TextStyle(
-              color: Colors.grey.shade600,
-              fontSize: 12,
-            ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                message,
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Colors.grey.shade600, fontSize: 12),
+              ),
+              if (actionLabel != null)
+                TextButton(onPressed: onPressed, child: Text(actionLabel)),
+            ],
           ),
         ),
       ),
@@ -3609,7 +3705,7 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
   Widget _buildCarouselIndicator({
     required int currentIndex,
   }) {
-    if (_suggestedStores.length <= 1) {
+    if (_stores.length <= 1) {
       return const SizedBox(
         height: 5,
       );
@@ -3618,7 +3714,7 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
       children: List.generate(
-        _suggestedStores.length,
+        _stores.length,
         (index) {
           final active = currentIndex == index;
 
@@ -3652,6 +3748,8 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
 
   @override
   void dispose() {
+    ApiService.sessionChanges.removeListener(_onStoreSessionChanged);
+    _addressProvider.removeListener(_onStoreAddressChanged);
     ++_searchGeneration;
     _searchItemsProvider.invalidateSearch();
     _debounceTimer?.cancel();

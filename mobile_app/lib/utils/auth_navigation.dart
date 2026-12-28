@@ -132,10 +132,10 @@ Future<void> completeAuthNavigation({
 
 
 
-  final isCustomer = userType == 'customer';
+  final usesCustomerDashboard = AuthFlowHelper.isCustomerUserType(userType);
 
-  if (navigation == PostLoginNavigation.refreshInPlace && isCustomer) {
-
+  if (navigation == PostLoginNavigation.refreshInPlace &&
+      usesCustomerDashboard) {
     resetLoading();
 
     onLoginSuccess?.call();
@@ -146,7 +146,7 @@ Future<void> completeAuthNavigation({
 
 
 
-  if (!isCustomer && AuthFlowHelper.needsProfileCompletion(data)) {
+  if (!usesCustomerDashboard && AuthFlowHelper.needsProfileCompletion(data)) {
 
     await navigator.push(
 

@@ -101,10 +101,10 @@ class _InquiryChatState extends State<InquiryChat> {
   }
 
   Future<void> _bootstrap() async {
+    if (!mounted) return;
+    _messageProvider?.openThread(this);
     final loaded = await _loadThread();
     if (!mounted || !loaded) return;
-
-    _messageProvider?.startLiveUpdates();
 
     _lastMessageCount = _messageProvider?.activeThread?.messages.length ?? 0;
 
@@ -1042,7 +1042,7 @@ class _InquiryChatState extends State<InquiryChat> {
     _scrollController.dispose();
 
     _messageProvider?.removeListener(_onMessagesChanged);
-    _messageProvider?.clearActiveThread(notify: false);
+    _messageProvider?.closeThread(this);
 
     super.dispose();
   }

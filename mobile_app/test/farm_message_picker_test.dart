@@ -92,9 +92,6 @@ class _Provider extends MessageProvider {
   Future<bool> loadConversation(dynamic conversationId) async => true;
 
   @override
-  Future<void> startLiveUpdates() async {}
-
-  @override
   void clearActiveThread({bool notify = true}) {}
 
   @override

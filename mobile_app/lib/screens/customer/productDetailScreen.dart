@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 import '../../constants/constants.dart';
+import '../../models/selling_option.dart';
 import '../../provider/provider.dart';
 import '../../services/cart_services.dart';
 import '../../services/favorite_services.dart';
@@ -13,6 +14,7 @@ import '../../utils/item_display_price.dart';
 import '../../utils/manila_time.dart';
 import '../../utils/snackbar_helper.dart';
 import '../../utils/url.dart';
+import '../../widgets/selling_option_cards.dart';
 import '../../widgets/skeletons/app_skeletons.dart';
 import 'cartScreenV2.dart';
 import 'checkOutScreen.dart';
@@ -39,6 +41,27 @@ class ProductDetailScreen extends StatefulWidget {
 class _ProductDetailScreenState extends State<ProductDetailScreen> {
   int _selectedImageIndex = 0;
   int _quantity = 1;
+  int? _selectedSellingOptionId;
+
+  SellingOption? _selectedSellingOption(List<SellingOption> options) {
+    if (options.length == 1) return options.first;
+    for (final option in options) {
+      if (option.id == _selectedSellingOptionId) return option;
+    }
+    return null;
+  }
+
+  int? get _sellingOptionId {
+    final details =
+        context.read<ItemsProvider>().getItemReviews(widget.productId);
+    return _selectedSellingOption(
+      SellingOption.forItem(product: _currentProduct, details: details),
+    )?.id;
+  }
+
+  bool _matchesCartOption(Map<String, dynamic> line) =>
+      line['item_id']?.toString() == widget.productId.toString() &&
+      line['item_selling_option_id']?.toString() == _sellingOptionId?.toString();
   bool _isFavorite = false;
   bool _showAllReviews = false;
   bool _isAddingToCart = false;
@@ -117,6 +140,7 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
         _loadingFullDetails = false;
         _selectedImageIndex = 0;
         _selectedVariantIndex = 0;
+        _selectedSellingOptionId = null;
         _quantity = 1;
       });
       _ensureShopLoaded(details['shop_id']);
@@ -440,15 +464,25 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
-    context.watch<ItemsProvider>();
+    final itemDetails =
+        context.watch<ItemsProvider>().getItemReviews(widget.productId);
     final product = _currentProduct;
+    final sellingOptions =
+        SellingOption.forItem(product: product, details: itemDetails);
+    final option = _selectedSellingOption(sellingOptions);
+    final requiresOption = (itemDetails?['requires_selling_option'] ??
+            product?['requires_selling_option']) ==
+        true;
 
     final productName = product?['item_name'] ?? 'Product';
     final displayPrice = ItemDisplayPrice.fromItem(product);
-    final productPrice = _parsePrice(displayPrice.price);
-    final regularPrice = displayPrice.strikethrough;
+    final productPrice = option?.price ?? _parsePrice(displayPrice.price);
+    final regularPrice =
+        option == null ? displayPrice.strikethrough : option.regularPrice;
     final productDescription = product?['item_description']?.toString() ?? '';
-    final productStock = _parseStock(product?['item_quantity']);
+    final productStock = sellingOptions.isNotEmpty || requiresOption
+        ? option?.availableQuantity ?? 0
+        : _parseStock(product?['item_quantity']);
     final images = _resolveProductImages(product);
     final categoryName = _resolveCategoryName(context, product);
     final soldCount = _parseSoldCount(product?['sold_count']);
@@ -581,7 +615,19 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
                                 height: 1.2,
                               ),
                             ),
-                            if (variants.isNotEmpty) ...[
+                            if (sellingOptions.isNotEmpty) ...[
+                              const SizedBox(height: 16),
+                              SellingOptionCards(
+                                options: sellingOptions,
+                                selectedId: option?.id,
+                                onSelected: _isAddingToCart || _isBuyingNow
+                                    ? null
+                                    : (id) => setState(() {
+                                          _selectedSellingOptionId = id;
+                                          _quantity = 1;
+                                        }),
+                              ),
+                            ] else if (variants.isNotEmpty) ...[
                               const SizedBox(height: 16),
                               _buildVariantChips(variants),
                             ],
@@ -1531,6 +1577,7 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
       final result = await cartService.addToCart(
         userId: userId,
         itemId: widget.productId.toString(),
+        sellingOptionId: _sellingOptionId,
         price: price,
         quantity: _quantity,
       );
@@ -1589,13 +1636,12 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
       }
 
       final cartService = CartService();
-      final productIdStr = widget.productId.toString();
 
       // Fetch first so we set quantity instead of stacking via addToCart.
       var cartItems = await cartService.fetchCartItemsFromAPI(userId);
       Map<String, dynamic>? cartLine;
       for (final item in cartItems) {
-        if (item['item_id']?.toString() == productIdStr) {
+        if (_matchesCartOption(item)) {
           cartLine = item;
           break;
         }
@@ -1619,7 +1665,8 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
       } else {
         final result = await cartService.addToCart(
           userId: userId,
-          itemId: productIdStr,
+          itemId: widget.productId.toString(),
+          sellingOptionId: _sellingOptionId,
           price: price,
           quantity: _quantity,
         );
@@ -1634,7 +1681,7 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
 
         cartItems = await cartService.fetchCartItemsFromAPI(userId);
         for (final item in cartItems) {
-          if (item['item_id']?.toString() == productIdStr) {
+          if (_matchesCartOption(item)) {
             cartLine = item;
             break;
           }
@@ -1666,10 +1713,15 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
             : int.tryParse(cartLine['shop_id'].toString()) ??
                 cartLine['shop_id'],
         'shop_name': cartLine['shop_name'],
+        'item_selling_option_id': cartLine['item_selling_option_id'],
+        'selling_option_label': cartLine['selling_option_label'],
         'quantity': _quantity,
         'price_snapshot':
             cartLine['price_snapshot']?.toString() ?? price.toStringAsFixed(2),
-        'item_name': cartLine['item_name'] ?? product?['item_name'],
+        'item_name': [
+          cartLine['item_name'] ?? product?['item_name'],
+          cartLine['selling_option_label'],
+        ].whereType<Object>().join(' · '),
         if (cartLine['item'] is Map) 'item': cartLine['item'],
         'effective_price': price.toStringAsFixed(2),
         'item_quantity': cartLine['item_quantity']?.toString() ??

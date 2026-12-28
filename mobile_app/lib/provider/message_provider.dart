@@ -1,12 +1,10 @@
-
-import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 
 import '../models/messageModel.dart';
 import '../services/message_service.dart';
-import '../services/reverb_service.dart';
+import '../services/api_service.dart';
 
 /// Shared state for customer conversations and the open thread.
 class MessageProvider with ChangeNotifier {
@@ -14,24 +12,25 @@ class MessageProvider with ChangeNotifier {
       : _service = messageService ?? MessageService();
 
   final MessageService _service;
-  final ReverbService _reverb = ReverbService();
 
   List<ConversationModel> _conversations = [];
-  ConversationThread? _activeThread;
+  ConversationThread? _thread;
+  Object? _threadOwner;
+  int _threadRequest = 0;
+  final _realtimeConversation = ValueNotifier<String?>(null);
+
+  ConversationThread? get _activeThread => _thread;
+  set _activeThread(ConversationThread? thread) {
+    _thread = thread;
+    _realtimeConversation.value =
+        _threadOwner == null ? null : thread?.conversation.id?.toString();
+  }
+
+  ValueListenable<String?> get realtimeConversation => _realtimeConversation;
   bool _isLoading = false;
   bool _isSending = false;
   String? _error;
   int _unreadCount = 0;
-  bool _liveEnabled = false;
-  bool _eventInFlight = false;
-  bool _eventPending = false;
-  final Set<String> _pendingEventIds = {};
-  int _conversationWatchers = 0;
-
-  /// Used only while the Reverb socket is down.
-  static const _fallbackPollInterval = Duration(seconds: 5);
-  Timer? _fallbackPoll;
-
   List<ConversationModel> get conversations => _conversations;
   ConversationThread? get activeThread => _activeThread;
   bool get isLoading => _isLoading;
@@ -39,120 +38,27 @@ class MessageProvider with ChangeNotifier {
   String? get error => _error;
   int get unreadCount => _unreadCount;
 
-  Future<void> startLiveUpdates() async {
-    _liveEnabled = true;
-    _reverb.onShopMessageSent = _onShopMessageSent;
-    _fallbackPoll ??= Timer.periodic(
-      _fallbackPollInterval,
-      (_) => _pollIfDisconnected(),
-    );
-
-    await _reverb.connect();
-    await fetchUnreadCount();
-    await fetchConversations(silent: true);
-    await _syncRealtimeSubscriptions();
-
-    final activeId = _activeThread?.conversation.id;
-    if (activeId != null) {
-      await _reverb.subscribeConversation(activeId);
-    }
+  void openThread(Object owner) {
+    if (identical(_threadOwner, owner)) return;
+    _threadOwner = owner;
+    clearActiveThread(notify: false);
   }
 
-  Future<void> pauseLiveUpdates() async {
-    _cancelFallbackPoll();
-    await _reverb.disconnect();
-  }
-
-  Future<void> stopLiveUpdates() async {
-    _liveEnabled = false;
-    _reverb.onShopMessageSent = null;
-    _cancelFallbackPoll();
-    await _reverb.disconnect();
-  }
-
-  void _cancelFallbackPoll() {
-    _fallbackPoll?.cancel();
-    _fallbackPoll = null;
-  }
-
-  Future<void> _pollIfDisconnected() async {
-    if (!_liveEnabled || _reverb.isConnected) return;
-    await _onShopMessageSent(_activeThread?.conversation.id, const {});
+  void closeThread(Object owner) {
+    if (!identical(_threadOwner, owner)) return;
+    _threadOwner = null;
+    clearActiveThread(notify: false);
   }
 
   @override
   void dispose() {
-    _cancelFallbackPoll();
-    _reverb.disconnect();
+    _threadRequest++;
+    _realtimeConversation.dispose();
     super.dispose();
   }
 
-  void watchConversations() {
-    _conversationWatchers++;
-    startLiveUpdates();
-  }
-
-  void unwatchConversations() {
-    if (_conversationWatchers > 0) {
-      _conversationWatchers--;
-    }
-  }
-
-  Future<void> _syncRealtimeSubscriptions() async {
-    if (!_liveEnabled) return;
-
-    final ids = _conversations
-        .map((item) => item.id)
-        .where((id) => id != null)
-        .map((id) => id.toString())
-        .toSet();
-
-    final activeId = _activeThread?.conversation.id;
-    if (activeId != null) {
-      ids.add(activeId.toString());
-    }
-
-    await _reverb.syncSubscriptions(ids);
-  }
-
-  Future<void> _onShopMessageSent(
-    dynamic conversationId,
-    Map<String, dynamic> data,
-  ) async {
-    if (conversationId != null) {
-      _pendingEventIds.add(conversationId.toString());
-    }
-    if (_eventInFlight) {
-      _eventPending = true;
-      return;
-    }
-
-    _eventInFlight = true;
-
-    try {
-      do {
-        _eventPending = false;
-        final ids = Set<String>.from(_pendingEventIds);
-        _pendingEventIds.clear();
-
-        final activeId = _activeThread?.conversation.id?.toString();
-        if (activeId != null && ids.contains(activeId)) {
-          await refreshActiveThread();
-        }
-
-        await fetchUnreadCount();
-
-        if (_conversations.isNotEmpty || _conversationWatchers > 0) {
-          await fetchConversations(silent: true);
-          await _syncRealtimeSubscriptions();
-        }
-      } while (_eventPending);
-    } finally {
-      _eventInFlight = false;
-    }
-  }
-
   Future<bool> fetchConversations({bool silent = false}) async {
+    final revision = ApiService.sessionRevision;
     if (!silent) {
       _isLoading = true;
       _error = null;
@@ -161,6 +67,7 @@ class MessageProvider with ChangeNotifier {
 
     try {
       final result = await _service.fetchConversations();
+      if (revision != ApiService.sessionRevision) return false;
 
       if (result['success'] == true && result['data'] != null) {
         final payload = result['data'] as ConversationListResponse;
@@ -195,10 +102,6 @@ class MessageProvider with ChangeNotifier {
         _unreadCount = payload.unreadCount;
         _error = null;
 
-        if (_liveEnabled) {
-          await _syncRealtimeSubscriptions();
-        }
-
         if (!silent) {
           _isLoading = false;
           notifyListeners();
@@ -218,6 +121,7 @@ class MessageProvider with ChangeNotifier {
 
       return false;
     } catch (e) {
+      if (revision != ApiService.sessionRevision) return false;
       _error = e.toString();
 
       if (!silent) {
@@ -230,8 +134,10 @@ class MessageProvider with ChangeNotifier {
   }
 
   Future<bool> fetchUnreadCount() async {
+    final revision = ApiService.sessionRevision;
     try {
       final result = await _service.fetchUnreadCount();
+      if (revision != ApiService.sessionRevision) return false;
 
       if (result['success'] == true && result['data'] != null) {
         final next = result['data'] as int;
@@ -251,12 +157,18 @@ class MessageProvider with ChangeNotifier {
   }
 
   Future<bool> loadConversation(dynamic conversationId) async {
+    final revision = ApiService.sessionRevision;
+    final request = ++_threadRequest;
+    bool isCurrent() =>
+        revision == ApiService.sessionRevision && request == _threadRequest;
     _isLoading = true;
+    _isSending = false;
     _error = null;
     notifyListeners();
 
     try {
       final result = await _service.fetchConversation(conversationId);
+      if (!isCurrent()) return false;
 
       if (result['success'] == true && result['data'] != null) {
         // Use the thread returned by the API without carrying over
@@ -267,23 +179,20 @@ class MessageProvider with ChangeNotifier {
         _markConversationRead(_activeThread!.conversation.id);
         _syncConversationPreview(_activeThread!);
 
-        if (_liveEnabled) {
-          await _reverb.subscribeConversation(
-            _activeThread!.conversation.id,
-          );
-        }
-
         return true;
       }
 
       _error = result['message'] ?? 'Failed to load conversation';
       return false;
     } catch (e) {
+      if (!isCurrent()) return false;
       _error = e.toString();
       return false;
     } finally {
-      _isLoading = false;
-      notifyListeners();
+      if (isCurrent()) {
+        _isLoading = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -294,6 +203,10 @@ class MessageProvider with ChangeNotifier {
     List<File> attachments = const [],
     dynamic itemId,
   }) async {
+    final revision = ApiService.sessionRevision;
+    final request = ++_threadRequest;
+    bool isCurrent() =>
+        revision == ApiService.sessionRevision && request == _threadRequest;
     final requestedShopId = shopId.toString().trim();
 
     if (requestedShopId.isEmpty || requestedShopId == '0') {
@@ -303,6 +216,7 @@ class MessageProvider with ChangeNotifier {
     }
 
     _isLoading = true;
+    _isSending = false;
     _error = null;
 
     // Prevent stale shop details from the previous conversation.
@@ -316,6 +230,7 @@ class MessageProvider with ChangeNotifier {
         attachments: attachments,
         itemId: itemId,
       );
+      if (!isCurrent()) return false;
 
       if (result['success'] == true && result['data'] != null) {
         final incoming = result['data'] as ConversationThread;
@@ -325,8 +240,7 @@ class MessageProvider with ChangeNotifier {
 
         if (returnedShopId != null &&
             returnedShopId.toString().trim() != requestedShopId) {
-          _error =
-              'The conversation does not match the selected shop.';
+          _error = 'The conversation does not match the selected shop.';
         } else {
           _activeThread = incoming;
           _error = null;
@@ -337,18 +251,13 @@ class MessageProvider with ChangeNotifier {
             bumpTimestamp: itemId != null,
           );
 
-          if (_liveEnabled) {
-            await _reverb.subscribeConversation(
-              _activeThread!.conversation.id,
-            );
-          }
-
           return true;
         }
       }
 
       // Look for an existing conversation for this exact shop only.
       await fetchConversations(silent: true);
+      if (!isCurrent()) return false;
 
       ConversationModel? existing;
 
@@ -360,19 +269,22 @@ class MessageProvider with ChangeNotifier {
       }
 
       if (existing?.id != null) {
-        return await loadConversation(existing!.id);
+        return loadConversation(existing!.id);
       }
 
       _activeThread = null;
       _error ??= result['message'] ?? 'Failed to start conversation';
       return false;
     } catch (e) {
+      if (!isCurrent()) return false;
       _activeThread = null;
       _error = e.toString();
       return false;
     } finally {
-      _isLoading = false;
-      notifyListeners();
+      if (isCurrent()) {
+        _isLoading = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -383,7 +295,12 @@ class MessageProvider with ChangeNotifier {
     List<File> attachments = const [],
     dynamic itemId,
   }) async {
+    final revision = ApiService.sessionRevision;
+    final request = ++_threadRequest;
+    bool isCurrent() =>
+        revision == ApiService.sessionRevision && request == _threadRequest;
     _isLoading = true;
+    _isSending = false;
     _error = null;
     notifyListeners();
 
@@ -394,6 +311,7 @@ class MessageProvider with ChangeNotifier {
         attachments: attachments,
         itemId: itemId,
       );
+      if (!isCurrent()) return false;
       if (result['success'] != true || result['data'] is! ConversationThread) {
         _error = result['message'] ?? 'Failed to start farm conversation';
         return false;
@@ -418,16 +336,16 @@ class MessageProvider with ChangeNotifier {
             (body?.trim().isNotEmpty ?? false) ||
             attachments.isNotEmpty,
       );
-      if (_liveEnabled) {
-        await _reverb.subscribeConversation(_activeThread!.conversation.id);
-      }
       return true;
     } catch (e) {
+      if (!isCurrent()) return false;
       _error = e.toString();
       return false;
     } finally {
-      _isLoading = false;
-      notifyListeners();
+      if (isCurrent()) {
+        _isLoading = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -437,6 +355,10 @@ class MessageProvider with ChangeNotifier {
     List<File> attachments = const [],
     dynamic itemId,
   }) async {
+    final revision = ApiService.sessionRevision;
+    final request = ++_threadRequest;
+    bool isCurrent() =>
+        revision == ApiService.sessionRevision && request == _threadRequest;
     _isSending = true;
     _error = null;
     notifyListeners();
@@ -448,6 +370,7 @@ class MessageProvider with ChangeNotifier {
         attachments: attachments,
         itemId: itemId,
       );
+      if (!isCurrent()) return false;
 
       if (result['success'] == true && result['data'] != null) {
         final incoming = result['data'] as ConversationThread;
@@ -465,11 +388,14 @@ class MessageProvider with ChangeNotifier {
       _error = result['message'] ?? 'Failed to send message';
       return false;
     } catch (e) {
+      if (!isCurrent()) return false;
       _error = e.toString();
       return false;
     } finally {
-      _isSending = false;
-      notifyListeners();
+      if (isCurrent()) {
+        _isSending = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -491,50 +417,66 @@ class MessageProvider with ChangeNotifier {
     );
   }
 
-  Future<bool> refreshActiveThread() async {
-    final id = _activeThread?.conversation.id;
+  Future<bool> refreshActiveThread() =>
+      _refreshActiveThread(updatePreview: true);
+
+  Future<bool> refreshRealtimeThread(String conversationId) async {
+    if (_realtimeConversation.value != conversationId) return false;
+    return _refreshActiveThread();
+  }
+
+  Future<bool> _refreshActiveThread({bool updatePreview = false}) async {
+    final original = _activeThread;
+    final id = original?.conversation.id?.toString();
     if (id == null) return false;
+    final revision = ApiService.sessionRevision;
+    final request = _threadRequest;
 
     try {
       final result = await _service.fetchConversation(id);
-
-      if (result['success'] == true && result['data'] != null) {
-        final incoming = result['data'] as ConversationThread;
-
-        if (_sameThread(incoming, _activeThread)) {
-          return true;
-        }
-
-        _activeThread = _mergeThread(incoming);
-        _error = null;
-        _syncConversationPreview(_activeThread!);
-        notifyListeners();
-
-        return true;
+      if (revision != ApiService.sessionRevision ||
+          request != _threadRequest ||
+          !identical(original, _activeThread) ||
+          result['success'] != true ||
+          result['data'] is! ConversationThread) {
+        return false;
       }
+      final incoming = result['data'] as ConversationThread;
+      if (incoming.conversation.id?.toString() != id) return false;
 
-      return false;
+      final ids = <String>{};
+      _activeThread = _mergeThread(incoming.copyWith(
+        messages: [
+          for (final message in incoming.messages)
+            if (message.isDate ||
+                message.id == null ||
+                ids.add(message.id.toString()))
+              message,
+        ],
+      ));
+      _error = null;
+      if (updatePreview) _syncConversationPreview(_activeThread!);
+      notifyListeners();
+      return true;
     } catch (_) {
       return false;
     }
   }
 
   void clearActiveThread({bool notify = true}) {
+    _threadRequest++;
+    _isLoading = false;
+    _isSending = false;
     _activeThread = null;
-
-    if (notify) {
-      notifyListeners();
-    }
+    if (notify) notifyListeners();
   }
 
   void clear() {
-    stopLiveUpdates();
-    _conversationWatchers = 0;
+    _threadOwner = null;
+    clearActiveThread(notify: false);
     _conversations = [];
-    _activeThread = null;
     _unreadCount = 0;
     _error = null;
-    _isLoading = false;
     notifyListeners();
   }
 
@@ -570,31 +512,6 @@ class MessageProvider with ChangeNotifier {
       shop: previous.shop,
       farm: previous.farm,
     );
-  }
-
-  bool _sameThread(
-    ConversationThread incoming,
-    ConversationThread? current,
-  ) {
-    if (current == null) return false;
-
-    if (incoming.conversation.lastSeen != current.conversation.lastSeen) {
-      return false;
-    }
-
-    if (incoming.messages.length != current.messages.length) {
-      return false;
-    }
-
-    if (incoming.messages.isEmpty) return true;
-
-    final nextLast = incoming.messages.last;
-    final prevLast = current.messages.last;
-
-    return nextLast.id?.toString() == prevLast.id?.toString() &&
-        nextLast.status == prevLast.status &&
-        nextLast.displayText == prevLast.displayText &&
-        nextLast.attachments.length == prevLast.attachments.length;
   }
 
   bool _sameConversationList(

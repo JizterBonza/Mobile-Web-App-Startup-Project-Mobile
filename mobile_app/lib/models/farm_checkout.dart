@@ -167,11 +167,13 @@ class FarmPaymentSession {
 class FarmApiException implements Exception {
   const FarmApiException(this.message,
       {this.statusCode,
+      this.code,
       this.errors = const {},
       this.data = const {},
       this.retryAfter});
   final String message;
   final int? statusCode;
+  final String? code;
   final Map<String, dynamic> errors;
   final Map<String, dynamic> data;
   final String? retryAfter;

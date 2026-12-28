@@ -260,6 +260,8 @@ final body = <String, dynamic>{
 
       return {
         'success': false,
+        if (responseData is Map && responseData['code'] is String)
+          'code': responseData['code'],
         'message': errorMessage,
         'data': responseData,
         'status_code': response.statusCode,
@@ -1117,6 +1119,7 @@ final body = <String, dynamic>{
           !(responseData is Map && responseData['success'] == false)) {
         return {
           'success': true,
+          'statusCode': response.statusCode,
           'message': responseData is Map
               ? responseData['message'] ?? 'Delivery accepted successfully.'
               : 'Delivery accepted successfully.',
@@ -1128,6 +1131,7 @@ final body = <String, dynamic>{
 
       return {
         'success': false,
+        'statusCode': response.statusCode,
         'message': _extractErrorMessage(
           responseData,
           fallback: 'Failed to accept delivery (HTTP ${response.statusCode}).',

@@ -199,6 +199,107 @@ void main() {
     expect(farm['listings'], isEmpty);
   });
 
+  test('fetches farm bloodlines and keeps a null rate', () async {
+    final client = MockClient((request) async {
+      expect(request.method, 'GET');
+      expect(request.url.toString(),
+          'https://example.test/api/farms/7/bloodlines');
+      return http.Response(
+        jsonEncode({
+          'success': true,
+          'data': [
+            {'id': 1, 'name': 'Kelso', 'rate': '12.50'},
+            {'id': 4, 'name': 'Sweater', 'rate': null},
+          ],
+          'count': 2,
+        }),
+        200,
+      );
+    });
+    addTearDown(client.close);
+
+    final bloodlines =
+        await FarmsService(httpClient: client).fetchFarmBloodlines(7);
+
+    expect(bloodlines, [
+      {'id': 1, 'name': 'Kelso', 'rate': '12.50'},
+      {'id': 4, 'name': 'Sweater', 'rate': null},
+    ]);
+  });
+
+  test('bloodlines reject HTTP errors and malformed responses', () async {
+    for (final response in [
+      http.Response('Missing', 404),
+      http.Response('not-json', 200),
+      http.Response('{"success":false,"data":[]}', 200),
+      http.Response('{"success":true,"data":{}}', 200),
+      http.Response('{"success":true,"data":[null]}', 200),
+    ]) {
+      final client = MockClient((request) async => response);
+      await expectLater(
+        FarmsService(httpClient: client).fetchFarmBloodlines(7),
+        throwsException,
+      );
+      client.close();
+    }
+  });
+
+  test('listings request adds bloodline_id only when a bloodline is selected',
+      () async {
+    var calls = 0;
+    final client = MockClient((request) async {
+      calls++;
+      expect(request.method, 'GET');
+      expect(
+        request.url.toString(),
+        calls == 1
+            ? 'https://example.test/api/farms/1/listings'
+            : 'https://example.test/api/farms/1/listings?bloodline_id=1',
+      );
+      return http.Response(
+        jsonEncode({
+          'success': true,
+          'data': {
+            'id': 1,
+            'name': 'Test Farm',
+            'logo_url': 'farms/logos/logo.png',
+            'listings': [
+              {
+                'id': 1,
+                'name': 'Sample Gamefowl Rooster',
+                'image': 'gamefowls/sample-rooster.png',
+                'images': ['gamefowls/sample-rooster.png'],
+                'farm': {'id': 1, 'logo_url': 'farms/logos/logo.png'},
+                'gamefowl': {
+                  'images': ['gamefowls/sample-rooster.png'],
+                  'bloodline': {'id': 1, 'name': 'Sample / Unspecified'},
+                },
+              },
+            ],
+          },
+        }),
+        200,
+      );
+    });
+    addTearDown(client.close);
+
+    final service = FarmsService(httpClient: client);
+    final all = await service.fetchFarmListings(1);
+    final filtered = await service.fetchFarmListings(1, bloodlineId: 1);
+    final listing = (filtered['listings'] as List).first;
+
+    expect(calls, 2);
+    expect(all['name'], 'Test Farm');
+    expect(filtered['logo_url'],
+        'https://example.test/storage/farms/logos/logo.png');
+    expect(listing['name'], 'Sample Gamefowl Rooster');
+    expect(listing['image'],
+        'https://example.test/gamefowls/sample-rooster.png');
+    expect(listing['gamefowl']['bloodline']['name'], 'Sample / Unspecified');
+    expect(listing['farm']['logo_url'],
+        'https://example.test/storage/farms/logos/logo.png');
+  });
+
   test('farm listings reject HTTP errors and malformed responses', () async {
     for (final response in [
       http.Response('Missing', 404),

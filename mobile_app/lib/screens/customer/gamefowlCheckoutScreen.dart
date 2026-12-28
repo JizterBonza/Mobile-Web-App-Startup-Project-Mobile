@@ -11,6 +11,7 @@ import '../../provider/address_provider.dart';
 import '../../provider/farm_checkout_controller.dart';
 import '../../services/farm_checkout_service.dart';
 import '../../widgets/custom_elevated_button.dart';
+import '../../widgets/order_request_maintenance_dialog.dart';
 import '../common/editAddressScreen.dart';
 import 'paymentWebViewScreen.dart';
 
@@ -122,10 +123,16 @@ class _GamefowlCheckoutScreenState extends State<GamefowlCheckoutScreen>
 
   Future<void> _submit() async {
     FocusScope.of(context).unfocus();
-    await _checkout.submit();
-    if (!mounted || _checkout.order == null || _checkout.message != null) {
+    final error = await _checkout.submit();
+    if (!mounted) return;
+
+    if (error?.code == AppConfig.checkoutMaintenanceCode) {
+      await OrderRequestMaintenanceDialog.show(context,
+          message: error?.message);
       return;
     }
+
+    if (_checkout.order == null || _checkout.message != null) return;
     // Creation is already persisted; payment can be resumed from Orders.
     await _payDeposit();
   }

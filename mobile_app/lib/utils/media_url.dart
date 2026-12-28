@@ -25,27 +25,38 @@ String? resolveShopMediaUrl(dynamic raw) {
   if (!normalized.startsWith('/storage/')) {
     normalized = '/storage$normalized';
   }
-  return resolveMediaUrl(normalized);
+  final base = Url.getUrl()
+      .replaceFirst(RegExp(r'/+$'), '')
+      .replaceFirst(RegExp(r'/api$'), '');
+  return '$base$normalized';
 }
 
 /// Resolves [item_images] from API responses (string, list, or map entry).
 String? resolveItemImageUrl(dynamic itemImages) {
-  if (itemImages == null) return null;
-
   if (itemImages is String) {
     return resolveMediaUrl(itemImages);
   }
 
   if (itemImages is List && itemImages.isNotEmpty) {
-    final first = itemImages.first;
-    if (first is Map) {
-      final raw = first['url']?.toString() ??
-          first['image_url']?.toString() ??
-          first['path']?.toString();
-      return resolveMediaUrl(raw);
-    }
-    return resolveMediaUrl(first.toString());
+    return _resolveItemImageEntry(itemImages.first);
   }
 
   return null;
+}
+
+/// Resolves every image in an item's or post's media list.
+List<String> resolveItemImageUrls(dynamic itemImages) {
+  if (itemImages is List) {
+    return itemImages.map(_resolveItemImageEntry).whereType<String>().toList();
+  }
+  final url = resolveItemImageUrl(itemImages);
+  return url == null ? const [] : [url];
+}
+
+String? _resolveItemImageEntry(dynamic image) {
+  if (image is Map) {
+    final raw = image['url'] ?? image['image_url'] ?? image['path'];
+    return resolveMediaUrl(raw?.toString());
+  }
+  return resolveMediaUrl(image?.toString());
 }

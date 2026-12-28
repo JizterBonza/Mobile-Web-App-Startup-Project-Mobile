@@ -8,6 +8,18 @@ AgrifyConnect (`agriconnect`) is a multi-role agriculture marketplace Flutter ap
 
 **New to this codebase or to Flutter?** Start with [docs/CODEBASE_OVERVIEW.md](docs/CODEBASE_OVERVIEW.md) — a high-level tour of folders, how data flows, and where to read first.
 
+## Nearby Agrivet stores
+
+The customer dashboard sends the selected delivery address's saved latitude and
+longitude as `lat` and `long` to `GET /api/shops/nearby`. It sends
+`radius_km=25` from `AppConfig.nearbyAgrivetRadiusKm`. The 25 km radius is pending
+product review. The carousel preserves the API's straight-line distance order
+and default limit of 20 zone-eligible stores.
+
+The `/api/search` and `/api/featured` endpoints apply delivery-zone coverage
+without a radius cap. The dashboard displays their results independently of
+the nearby carousel.
+
 ## Getting Started
 
 This project is a starting point for a Flutter application.

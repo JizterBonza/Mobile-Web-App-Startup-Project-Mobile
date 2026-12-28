@@ -1,10 +1,46 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
 import '../../../constants/constants.dart';
+import '../../../models/breeder_page.dart';
+import '../../../models/breeder_post_comment.dart';
+import '../../../models/breeder_post_image.dart';
+import '../../../provider/breeder_pagination.dart';
+import '../../../provider/klasrum_provider.dart';
+import '../../../services/api_service.dart';
+import '../../../utils/auth_guard.dart';
+import '../../../widgets/breeder_load_more.dart';
+import '../../../widgets/breeder_post_gallery.dart';
+import '../../../widgets/breeder_post_reactions.dart';
+import '../../../widgets/user_profile_avatar.dart';
 
 class BreederPostDetails extends StatefulWidget {
-  const BreederPostDetails({super.key, required this.post});
+  const BreederPostDetails({
+    super.key,
+    required this.post,
+    this.compose = false,
+  });
+
   final Map<String, dynamic> post;
+  final bool compose;
+
+  static bool hasThread(Map<String, dynamic> post) =>
+      post['id']?.toString().trim().isNotEmpty == true &&
+      post['status'] != 'draft';
+
+  static bool canWrite(Map<String, dynamic> post) =>
+      hasThread(post) && post['can_comment'] == true;
+
+  static Future<void> open(
+    BuildContext context,
+    Map<String, dynamic> post, {
+    bool compose = false,
+  }) =>
+      Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => BreederPostDetails(post: post, compose: compose),
+        ),
+      );
 
   @override
   State<BreederPostDetails> createState() => _BreederPostDetailsState();
@@ -12,38 +48,139 @@ class BreederPostDetails extends StatefulWidget {
 
 class _BreederPostDetailsState extends State<BreederPostDetails> {
   final _commentController = TextEditingController();
-  late bool _liked;
-  late int _likeCount;
-  late final List<String> _comments;
+  final _focus = FocusNode();
+  final _comments =
+      BreederPagination<BreederPostComment>((comment) => comment.id);
+  final _revision = ApiService.sessionRevision;
+  late final _provider = context.read<KlasrumProvider?>();
+  String? _editingId;
+  String? _commentError;
+  String _draft = '';
+  bool _submitting = false;
+
+  String get _postId => widget.post['id']?.toString() ?? '';
+  bool get _hasThread =>
+      _provider != null && BreederPostDetails.hasThread(widget.post);
+  bool get _current => mounted && _revision == ApiService.sessionRevision;
 
   @override
   void initState() {
     super.initState();
-    _liked = widget.post['liked'] == true || widget.post['is_liked'] == true;
-    final count = widget.post['reactionCount'] ??
-        widget.post['reactions_count'] ??
-        widget.post['likes_count'];
-    _likeCount = count is num
-        ? count.toInt()
-        : int.tryParse(count?.toString() ?? '') ?? 0;
-    final raw = widget.post['comments'];
-    _comments = raw is List
-        ? raw.map(_commentText).where((e) => e.isNotEmpty).toList()
-        : <String>[];
+    ApiService.sessionChanges.addListener(_onSessionChanged);
+    if (_hasThread) _comments.refresh(_fetchComments);
+  }
+
+  void _onSessionChanged() {
+    _comments.clear();
+    _commentController.clear();
+    _focus.unfocus();
   }
 
   @override
   void dispose() {
+    ApiService.sessionChanges.removeListener(_onSessionChanged);
+    _comments.dispose();
     _commentController.dispose();
+    _focus.dispose();
     super.dispose();
   }
 
-  String _commentText(dynamic value) {
-    if (value is Map)
-      return (value['comment'] ?? value['body'] ?? value['content'] ?? '')
-          .toString()
-          .trim();
-    return value?.toString().trim() ?? '';
+  Future<BreederPage<BreederPostComment>> _fetchComments(BreederPageKey? key) =>
+      _provider!.fetchComments(_postId, continuation: key);
+
+  bool get _canChange =>
+      _current &&
+      !_submitting &&
+      !_comments.isLoading &&
+      !_comments.refreshFailed &&
+      _provider?.isUpdatingPost(_postId) == false;
+
+  Future<void> _submit() async {
+    if (!_canChange) return;
+    final body = _commentController.text.trim();
+    if (body.isEmpty) return;
+    final editingId = _editingId;
+    await _changeComment(
+      () => _provider!.saveComment(_postId, body, commentId: editingId),
+      onSaved: (result) {
+        _comments.upsert(result.comment!);
+        if (editingId == null) {
+          _commentController.clear();
+          _focus.unfocus();
+        } else {
+          _cancelEdit();
+        }
+      },
+    );
+  }
+
+  Future<void> _changeComment(
+    Future<BreederCommentChange?> Function() request, {
+    required void Function(BreederCommentChange) onSaved,
+  }) async {
+    if (!_canChange) return;
+    setState(() {
+      _submitting = true;
+      _commentError = null;
+    });
+    try {
+      if (!await requireAuth(context) || !_current) return;
+      final result = await request();
+      if (_current && result != null) onSaved(result);
+    } catch (error) {
+      if (_current) {
+        setState(() {
+          _commentError = error is FormatException
+              ? error.message
+              : 'Unable to update the comment. Please try again.';
+        });
+      }
+    } finally {
+      if (_current) setState(() => _submitting = false);
+    }
+  }
+
+  void _startEdit(BreederPostComment comment) {
+    if (!_canChange || !comment.canEdit) return;
+    if (_editingId == null) _draft = _commentController.text;
+    setState(() => _editingId = comment.id);
+    _commentController.text = comment.body;
+    _focus.requestFocus();
+  }
+
+  void _cancelEdit() {
+    setState(() => _editingId = null);
+    _commentController.text = _draft;
+    _draft = '';
+    _focus.unfocus();
+  }
+
+  Future<void> _delete(BreederPostComment comment) async {
+    if (!_canChange || !comment.canDelete) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete comment?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !_current) return;
+    await _changeComment(
+      () => _provider!.deleteComment(_postId, comment.id),
+      onSaved: (result) {
+        _comments.remove(result.deletedCommentId!);
+        if (_editingId == comment.id) _cancelEdit();
+      },
+    );
   }
 
   String _text(List<String> keys, [String fallback = '']) {
@@ -54,215 +191,265 @@ class _BreederPostDetailsState extends State<BreederPostDetails> {
     return fallback;
   }
 
-  void _addComment() {
-    final value = _commentController.text.trim();
-    if (value.isEmpty) return;
-    setState(() => _comments.add(value));
-    _commentController.clear();
-    FocusScope.of(context).unfocus();
+  String _displayDate(DateTime? value) {
+    if (value == null) return '';
+    final local = value.toLocal();
+    final localizations = MaterialLocalizations.of(context);
+    final date = localizations.formatShortDate(local);
+    final time = localizations.formatTimeOfDay(TimeOfDay.fromDateTime(local));
+    return '$date · $time';
   }
 
   @override
   Widget build(BuildContext context) {
-    final author = _text(['authorName', 'author_name', 'name'], 'Klasmeyt');
-    final posted = _text(['postedLabel', 'created_at'], 'Recently');
-    final title = _text(['title']);
-    final body = _text(['body', 'description', 'details']);
-    final localPath = _text(['localMediaPath']);
-    final mediaUrl = _text(['mediaUrl', 'media_url']);
     return Scaffold(
       backgroundColor: Colors.white,
       appBar: AppBar(
         backgroundColor: AppColors.brandPrimary,
         foregroundColor: Colors.white,
-        elevation: 0,
-        title: const Text('Klasrum Post',
-            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+        title: const Text('Klasrum Post'),
       ),
-      body: Column(
-        children: [
-          Expanded(
-            child: ListView(
-              padding: EdgeInsets.zero,
-              children: [
-                SizedBox(
-                  width: double.infinity,
-                  height: MediaQuery.sizeOf(context).height * .34,
-                  child: localPath.isNotEmpty
-                      ? Image.file(File(localPath), fit: BoxFit.cover)
-                      : mediaUrl.isNotEmpty
-                          ? Image.network(mediaUrl, fit: BoxFit.cover)
-                          : const ColoredBox(color: Color(0xFFC7C7C7)),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 7),
-                  child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(children: [
-                          const CircleAvatar(
-                              radius: 12,
-                              backgroundColor: Color(0xFFE5E5E5),
-                              child: Icon(Icons.person,
-                                  size: 15, color: Colors.white)),
-                          const SizedBox(width: 6),
-                          Expanded(
-                              child: Text(author,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w700))),
-                          Text(posted,
-                              style: const TextStyle(
-                                  fontSize: 10, color: Color(0xFF92959B))),
-                          const SizedBox(width: 6),
-                          const Icon(Icons.more_vert,
-                              size: 14, color: Color(0xFF8D9096)),
-                        ]),
-                        if (title.isNotEmpty) ...[
-                          const SizedBox(height: 9),
-                          Text(title,
-                              style: const TextStyle(
-                                  fontSize: 13, fontWeight: FontWeight.w700)),
-                        ],
-                        if (body.isNotEmpty) ...[
-                          const SizedBox(height: 5),
-                          Text(body,
-                              style: const TextStyle(
-                                  fontSize: 11,
-                                  height: 1.35,
-                                  color: Color(0xFF62656B))),
-                        ],
-                        const SizedBox(height: 8),
-                        Row(children: [
-                          InkWell(
-                            onTap: () => setState(() {
-                              _liked = !_liked;
-                              _likeCount += _liked ? 1 : -1;
-                            }),
-                            child: Row(children: [
-                              Icon(
-                                  _liked
-                                      ? Icons.favorite
-                                      : Icons.favorite_border,
-                                  size: 14,
-                                  color: _liked
-                                      ? Colors.red
-                                      : const Color(0xFF6E7279)),
-                              const SizedBox(width: 4),
-                              Text('$_likeCount',
-                                  style: const TextStyle(
-                                      fontSize: 10, color: Color(0xFF777A80))),
-                            ]),
+      body: ListenableBuilder(
+        listenable: _comments,
+        builder: (context, _) {
+          if (!_current) {
+            return const Center(child: Text('Go back and reopen the post.'));
+          }
+          final changingPost = context.select<KlasrumProvider?, bool>(
+            (provider) => provider?.isUpdatingPost(_postId) ?? false,
+          );
+          final canWrite = _hasThread &&
+              (BreederPostDetails.canWrite(widget.post) || _editingId != null);
+          final busy = changingPost || _submitting || _comments.isLoading;
+          return Column(
+            children: [
+              Expanded(
+                child: RefreshIndicator(
+                  onRefresh: () async {
+                    if (_hasThread && !busy) {
+                      await _comments.refresh(_fetchComments);
+                    }
+                  },
+                  child: CustomScrollView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    slivers: [
+                      SliverToBoxAdapter(child: _buildPost()),
+                      if (_hasThread) ...[
+                        const SliverToBoxAdapter(
+                          child: Padding(
+                            padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
+                            child: Text('Comments',
+                                style: TextStyle(fontWeight: FontWeight.w700)),
                           ),
-                          const SizedBox(width: 12),
-                          const Icon(Icons.mode_comment_outlined,
-                              size: 13, color: Color(0xFF6E7279)),
-                          const SizedBox(width: 4),
-                          Text('${_comments.length}',
-                              style: const TextStyle(
-                                  fontSize: 10, color: Color(0xFF777A80))),
-                        ]),
-                      ]),
+                        ),
+                        if (_comments.items.isEmpty || _comments.refreshFailed)
+                          SliverToBoxAdapter(child: _threadStatus()),
+                        SliverList.builder(
+                          itemCount: _comments.items.length,
+                          itemBuilder: (context, index) =>
+                              _buildComment(_comments.items[index], !busy),
+                        ),
+                        if (_comments.hasMore)
+                          SliverToBoxAdapter(
+                            child: BreederLoadMore(
+                              onPressed: busy
+                                  ? null
+                                  : () => _comments.loadMore(_fetchComments),
+                              isLoading: _comments.isLoadingMore,
+                              failed: _comments.loadMoreFailed,
+                            ),
+                          ),
+                      ],
+                    ],
+                  ),
                 ),
-                const Divider(height: 1, color: Color(0xFFE8E8E8)),
-                const Padding(
-                    padding: EdgeInsets.fromLTRB(12, 9, 12, 6),
-                    child: Text('Comments',
-                        style: TextStyle(
-                            fontSize: 13, fontWeight: FontWeight.w700))),
-                if (_comments.isEmpty)
-                  const Padding(
-                      padding: EdgeInsets.fromLTRB(12, 4, 12, 16),
-                      child: Text('No comments yet. Be the first to comment.',
-                          style: TextStyle(
-                              fontSize: 11, color: Color(0xFF92959B))))
-                else
-                  for (var i = 0; i < _comments.length; i++)
-                    _buildComment(_comments[i], i),
-              ],
-            ),
+              ),
+              if (_commentError != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                  child: Text(
+                    _commentError!,
+                    style:
+                        TextStyle(color: Theme.of(context).colorScheme.error),
+                  ),
+                ),
+              if (canWrite) _buildComposer(busy || _comments.refreshFailed),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _threadStatus() {
+    if (_comments.isRefreshing) {
+      return const Padding(
+        padding: EdgeInsets.all(20),
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+    if (_comments.refreshFailed) {
+      return Column(
+        children: [
+          const Text('Unable to load comments.'),
+          TextButton(
+            onPressed: () => _comments.refresh(_fetchComments),
+            child: const Text('Retry'),
           ),
-          _buildCommentComposer(),
+        ],
+      );
+    }
+    if (_comments.hasMore) return const SizedBox.shrink();
+    return const Padding(
+      padding: EdgeInsets.all(16),
+      child: Text('No comments yet.'),
+    );
+  }
+
+  Widget _buildPost() {
+    final post = widget.post;
+    final author = post['author'];
+    final name = author is Map ? author['name']?.toString().trim() : null;
+    final title = _text(['title']);
+    final body = _text(['body', 'description', 'details']);
+    final posted = DateTime.tryParse(
+      _text(['published_at', 'created_at']),
+    );
+    final images = BreederPostImage.fromPost(post);
+    final postedLabel = _text(['postedLabel'], _displayDate(posted));
+    final embedded = post['comments'];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (images.isNotEmpty) BreederPostGallery(images: images),
+        ListTile(
+          leading: UserProfileAvatar(
+            imageUrl: author is Map ? author['avatar_url']?.toString() : null,
+            size: 32,
+            backgroundColor: const Color(0xFFE2E4E9),
+            iconColor: const Color(0xFF51545B),
+            iconSize: 19,
+          ),
+          title: Text(name?.isNotEmpty == true
+              ? name!
+              : _text(['authorName', 'author_name', 'name'], 'Klasmeyt')),
+          subtitle: postedLabel.isEmpty ? null : Text(postedLabel),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (title.isNotEmpty)
+                Text(title, style: Theme.of(context).textTheme.titleMedium),
+              if (body.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(body),
+                ),
+              BreederPostReactions(
+                post: post,
+                fallbackCommentsCount:
+                    !_hasThread && embedded is List ? embedded.length : 0,
+              ),
+              if (!_hasThread && embedded is List)
+                for (final comment in embedded)
+                  Text((comment is Map
+                              ? comment['body'] ??
+                                  comment['comment'] ??
+                                  comment['content']
+                              : comment)
+                          ?.toString() ??
+                      ''),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildComment(BreederPostComment comment, bool enabled) {
+    final name = comment.author['name']?.toString().trim();
+    final date = _displayDate(comment.createdAt);
+    final hasActions = comment.canEdit || comment.canDelete;
+    return ListTile(
+      leading: UserProfileAvatar(
+        imageUrl: comment.author['avatar_url']?.toString(),
+        size: 28,
+        backgroundColor: const Color(0xFFE2E4E9),
+        iconColor: const Color(0xFF51545B),
+        iconSize: 16,
+      ),
+      title: Text(name?.isNotEmpty == true ? name! : 'Klasmeyt'),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(comment.body),
+          if (date.isNotEmpty)
+            Text(date, style: Theme.of(context).textTheme.bodySmall),
         ],
       ),
+      trailing: hasActions
+          ? PopupMenuButton<bool>(
+              tooltip: 'Comment actions',
+              enabled: enabled,
+              onSelected: (edit) {
+                if (edit) {
+                  _startEdit(comment);
+                } else {
+                  _delete(comment);
+                }
+              },
+              itemBuilder: (context) => [
+                if (comment.canEdit)
+                  const PopupMenuItem(value: true, child: Text('Edit comment')),
+                if (comment.canDelete)
+                  const PopupMenuItem(
+                      value: false, child: Text('Delete comment')),
+              ],
+            )
+          : null,
     );
   }
 
-  Widget _buildComment(String comment, int index) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(10, 4, 10, 5),
-      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        CircleAvatar(
-            radius: 11,
-            backgroundColor: const Color(0xFFE2E4E9),
-            child: Text(index.isEven ? 'JD' : 'SJ',
-                style: const TextStyle(fontSize: 9, color: Color(0xFF51545B)))),
-        const SizedBox(width: 7),
-        Expanded(
-            child: Container(
-          padding: const EdgeInsets.all(8),
-          decoration: BoxDecoration(
-              color: const Color(0xFFF0F1F4),
-              borderRadius: BorderRadius.circular(12)),
-          child:
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(
-                index >= 2
-                    ? 'You'
-                    : (index.isEven ? 'Juan Doe' : 'Sarah Jenkins'),
-                style:
-                    const TextStyle(fontSize: 10, fontWeight: FontWeight.w700)),
-            const SizedBox(height: 3),
-            Text(comment,
-                style: const TextStyle(
-                    fontSize: 10, height: 1.3, color: Color(0xFF666A72))),
-            const SizedBox(height: 5),
-            const Text('Like    Reply    Just now',
-                style: TextStyle(fontSize: 9, color: Color(0xFF8E929A))),
-          ]),
-        )),
-      ]),
-    );
-  }
-
-  Widget _buildCommentComposer() => SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(10, 7, 10, 8),
-          child: Row(children: [
-            Expanded(
-                child: TextField(
-              controller: _commentController,
-              minLines: 1,
-              maxLines: 4,
-              textInputAction: TextInputAction.send,
-              onSubmitted: (_) => _addComment(),
-              decoration: InputDecoration(
-                hintText: 'Write a comment...',
-                hintStyle:
-                    const TextStyle(fontSize: 11, color: Color(0xFF858890)),
-                filled: true,
-                fillColor: const Color(0xFFF0F0F0),
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(20),
-                    borderSide: BorderSide.none),
-                enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(20),
-                    borderSide: BorderSide.none),
-                focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(20),
-                    borderSide: BorderSide.none),
+  Widget _buildComposer(bool busy) {
+    final editing = _editingId != null;
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+        child: Row(
+          children: [
+            if (editing)
+              IconButton(
+                tooltip: 'Cancel edit',
+                onPressed: busy ? null : _cancelEdit,
+                icon: const Icon(Icons.close),
               ),
-            )),
+            Expanded(
+              child: TextField(
+                controller: _commentController,
+                focusNode: _focus,
+                autofocus: widget.compose,
+                readOnly: _submitting,
+                minLines: 1,
+                maxLines: 4,
+                textInputAction: TextInputAction.send,
+                onSubmitted: (_) => _submit(),
+                decoration: InputDecoration(
+                  hintText: editing ? 'Edit your comment' : 'Write a comment…',
+                  border: const OutlineInputBorder(),
+                ),
+              ),
+            ),
             IconButton(
-                onPressed: _addComment,
-                icon: const Icon(Icons.send,
-                    size: 18, color: AppColors.brandPrimary)),
-          ]),
+              tooltip: editing ? 'Save comment' : 'Send comment',
+              onPressed: busy ? null : _submit,
+              icon: Icon(editing ? Icons.check : Icons.send),
+            ),
+          ],
         ),
-      );
+      ),
+    );
+  }
 }

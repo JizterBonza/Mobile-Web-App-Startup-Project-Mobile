@@ -50,7 +50,6 @@ class _MessagesScreenState extends State<MessagesScreen> {
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
   bool _isGuest = true;
-  MessageProvider? _messageProvider;
 
   @override
   void initState() {
@@ -58,20 +57,12 @@ class _MessagesScreenState extends State<MessagesScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _loadGuestState();
       _fetchConversations();
-      _messageProvider?.watchConversations();
     });
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _messageProvider ??= Provider.of<MessageProvider>(context, listen: false);
   }
 
   @override
   void dispose() {
     _searchController.dispose();
-    _messageProvider?.unwatchConversations();
     super.dispose();
   }
 

@@ -11,6 +11,7 @@ import '../../utils/cart_item_pricing.dart';
 import '../../utils/gamefowl_item.dart';
 import '../../utils/media_url.dart';
 import '../../utils/snackbar_helper.dart';
+import '../../widgets/order_request_maintenance_dialog.dart';
 import '../../widgets/skeletons/app_skeletons.dart';
 import 'customerDashboardScreen.dart';
 import 'paymentWebViewScreen.dart';
@@ -313,8 +314,11 @@ class _CheckOutScreenState extends State<CheckOutScreen> {
         );
       }
 
+      final optionId = _parseId(cartItem['item_selling_option_id']);
       final item = <String, dynamic>{
         'item_id': itemId,
+        if (optionId != null)
+          'item_selling_option_id': optionId,
         'shop_id': shopId,
         'quantity': _parseQuantity(cartItem['quantity']),
         'price_at_purchase': _getEffectivePrice(cartItem),
@@ -895,6 +899,12 @@ class _CheckOutScreenState extends State<CheckOutScreen> {
         setState(() {
           _isLoading = false;
         });
+
+        if (result['code'] == AppConfig.checkoutMaintenanceCode) {
+          await OrderRequestMaintenanceDialog.show(context,
+              message: result['message']?.toString());
+          return;
+        }
 
         SnackbarHelper.showError(
           context,

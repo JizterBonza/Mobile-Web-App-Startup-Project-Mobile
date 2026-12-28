@@ -1,7 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 import 'constants/constants.dart';
+import 'services/api_service.dart';
+import 'services/rider_orders_realtime.dart';
+import 'services/session_client.dart';
+import 'utils/session_guard.dart';
 import 'screens/common/loginScreen.dart';
 import 'screens/customer/customerDashboardScreen.dart';
 import 'screens/vendor/vendorDashboardScreen.dart';
@@ -12,7 +17,9 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'provider/provider.dart';
 import 'models/order_status.dart';
+import 'provider/notification_alert_provider.dart';
 import 'widgets/app_update_gate.dart';
+import 'widgets/session_realtime.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
@@ -34,7 +41,9 @@ void main() async {
   // instantly on first render and never blank out during navigation.
   await _precacheNavIcons();
 
-  runApp(const MyApp());
+  SessionGuard.navigatorKey = navigatorKey;
+  ApiService.onSessionRejected = SessionGuard.forceLogout;
+  http.runWithClient(() => runApp(const MyApp()), () => SessionClient());
 }
 
 Future<void> _precacheNavIcons() async {
@@ -76,6 +85,7 @@ class MyApp extends StatelessWidget {
         ChangeNotifierProvider(create: (_) => ItemsProvider()),
         ChangeNotifierProvider(create: (_) => KlasrumProvider()),
         ChangeNotifierProvider(create: (_) => MessageProvider()),
+        ChangeNotifierProvider(create: (_) => NotificationAlertProvider()),
         ChangeNotifierProvider(create: (_) => NotificationProvider()),
         ChangeNotifierProvider(create: (_) => OrderStatusProvider()),
         ChangeNotifierProvider(create: (_) => OrdersProvider()),
@@ -84,9 +94,13 @@ class MyApp extends StatelessWidget {
       ],
       child: MaterialApp(
         navigatorKey: navigatorKey,
-        builder: (context, child) => AppUpdateGate(
+        navigatorObservers: [riderOrdersRouteObserver],
+        builder: (context, child) => SessionRealtime(
           navigatorKey: navigatorKey,
-          child: child ?? const SizedBox.shrink(),
+          child: AppUpdateGate(
+            navigatorKey: navigatorKey,
+            child: child ?? const SizedBox.shrink(),
+          ),
         ),
         debugShowCheckedModeBanner: false,
         title: 'AgrifyConnect App',

@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 import '../../constants/constants.dart';
 import '../../services/order_service.dart';
 import '../../services/api_service.dart';
+import '../../services/rider_orders_realtime.dart';
 import '../../provider/provider.dart';
 import '../../utils/connectivity_helper.dart';
 import '../../utils/manila_time.dart';
@@ -26,19 +29,27 @@ import 'riderDeliveryHistoryDetailScreen.dart';
 import 'riderEarningsScreen.dart';
 
 class RiderDashboardScreen extends StatefulWidget {
-  const RiderDashboardScreen({super.key});
+  const RiderDashboardScreen({super.key, this.orderService});
+
+  final OrderService? orderService;
 
   @override
   State<RiderDashboardScreen> createState() => _RiderDashboardScreenState();
 }
 
-class _RiderDashboardScreenState extends State<RiderDashboardScreen> {
+class _RiderDashboardScreenState extends State<RiderDashboardScreen>
+    with RouteAware {
   int _selectedIndex = 0;
-  final OrderService _orderService = OrderService();
+  late final OrderService _orderService = widget.orderService ?? OrderService();
+  late final int _sessionRevision;
+  PageRoute<dynamic>? _route;
+  RiderOrdersRealtime? _riderOrders;
+  VoidCallback? _stopWatchingRiderOrders;
+  Future<void>? _readyOrdersRefresh;
+  bool _readyOrdersRefreshRequested = false;
   List<Map<String, dynamic>> _allOrders = [];
   List<Map<String, dynamic>> _readyForDeliveryOrders = [];
   int _readyForDeliveryCount = 0;
-  bool _hasLoadedReadyForDelivery = false;
   List<Map<String, dynamic>> _activeDeliveryOrders = [];
   int _activeDeliveryCount = 0;
   bool _isLoadingActiveDeliveries = true;
@@ -68,6 +79,7 @@ class _RiderDashboardScreenState extends State<RiderDashboardScreen> {
   @override
   void initState() {
     super.initState();
+    _sessionRevision = ApiService.sessionRevision;
     final now = ManilaTime.now();
     _historyMonth = now.month;
     _historyYear = now.year;
@@ -87,7 +99,49 @@ class _RiderDashboardScreenState extends State<RiderDashboardScreen> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route is! PageRoute || identical(_route, route)) return;
+    _riderOrders = context.read<RiderOrdersRealtime?>();
+    if (_riderOrders == null) return;
+    riderOrdersRouteObserver.unsubscribe(this);
+    _unwatchRiderOrders();
+    _route = route;
+    riderOrdersRouteObserver.subscribe(this, route);
+    if (route.isCurrent) _watchRiderOrders();
+  }
+
+  bool get _hasCurrentSession => _sessionRevision == ApiService.sessionRevision;
+
+  void _watchRiderOrders() {
+    if (!_hasCurrentSession) return;
+    _stopWatchingRiderOrders ??= _riderOrders?.watch(() {
+      unawaited(_loadReadyForDeliveryOrders());
+    });
+  }
+
+  void _unwatchRiderOrders() {
+    _stopWatchingRiderOrders?.call();
+    _stopWatchingRiderOrders = null;
+  }
+
+  @override
+  void didPushNext() => _unwatchRiderOrders();
+
+  @override
+  void didPop() => _unwatchRiderOrders();
+
+  @override
+  void didPopNext() {
+    _watchRiderOrders();
+    unawaited(_loadReadyForDeliveryOrders());
+  }
+
+  @override
   void dispose() {
+    riderOrdersRouteObserver.unsubscribe(this);
+    _unwatchRiderOrders();
     riderDashboardTab.removeListener(_syncRequestedTab);
     _historySearchController.dispose();
     super.dispose();
@@ -186,9 +240,24 @@ class _RiderDashboardScreenState extends State<RiderDashboardScreen> {
     });
   }
 
-  Future<void> _loadReadyForDeliveryOrders() async {
-    if (!mounted) return;
+  Future<void> _loadReadyForDeliveryOrders() {
+    if (!mounted || !_hasCurrentSession) return Future<void>.value();
+    _readyOrdersRefreshRequested = true;
+    return _readyOrdersRefresh ??= _drainReadyOrdersRefreshes();
+  }
 
+  Future<void> _drainReadyOrdersRefreshes() async {
+    try {
+      while (mounted && _hasCurrentSession && _readyOrdersRefreshRequested) {
+        _readyOrdersRefreshRequested = false;
+        await _fetchReadyForDeliveryOrders();
+      }
+    } finally {
+      _readyOrdersRefresh = null;
+    }
+  }
+
+  Future<void> _fetchReadyForDeliveryOrders() async {
     try {
       final result = await _orderService.fetchReadyForDeliveryOrders();
       final rawOrders = result['orders'];
@@ -203,19 +272,13 @@ class _RiderDashboardScreenState extends State<RiderDashboardScreen> {
           ? rawCount.toInt()
           : int.tryParse(rawCount?.toString() ?? '') ?? orders.length;
 
-      if (!mounted) return;
+      if (!mounted || !_hasCurrentSession) return;
       setState(() {
         _readyForDeliveryOrders = orders;
         _readyForDeliveryCount = count;
-        _hasLoadedReadyForDelivery = true;
       });
     } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _readyForDeliveryOrders = [];
-        _readyForDeliveryCount = 0;
-        _hasLoadedReadyForDelivery = true;
-      });
+      // Keep the last successful list if a refresh fails.
     }
   }
 
@@ -406,6 +469,7 @@ class _RiderDashboardScreenState extends State<RiderDashboardScreen> {
           context,
           result['message']?.toString() ?? 'Failed to accept delivery.',
         );
+        if (result['statusCode'] == 409) await _loadReadyForDeliveryOrders();
       }
     } catch (e) {
       if (mounted) {
@@ -580,8 +644,7 @@ class _RiderDashboardScreenState extends State<RiderDashboardScreen> {
                 SizedBox(height: 24),
                 _buildQuickActions(),
                 SizedBox(height: 24),
-                if (_hasLoadedReadyForDelivery &&
-                    _readyForDeliveryOrders.isNotEmpty) ...[
+                if (_readyForDeliveryOrders.isNotEmpty) ...[
                   IncomingDeliverySection(
                     orders: _readyForDeliveryOrders,
                     count: _incomingDeliveryDisplayCount,

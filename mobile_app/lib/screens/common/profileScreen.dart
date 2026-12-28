@@ -6,6 +6,7 @@ import '../../provider/address_provider.dart';
 import '../../provider/app_update_provider.dart';
 import '../../provider/category_provider.dart';
 import '../../provider/items_provider.dart';
+import '../../provider/notification_alert_provider.dart';
 import '../../provider/notification_provider.dart';
 import '../../provider/order_status_provider.dart';
 import '../../provider/orders_provider.dart';
@@ -115,7 +116,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     {
       'title': 'Notifications',
       'icon': Icons.notifications_outlined,
-      'subtitle': 'Manage notification settings',
+      'subtitle': 'View notification history',
     },
     {
       'title': 'Change Password',
@@ -382,6 +383,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Widget _buildMenuSection() {
+    final alerts = context.watch<NotificationAlertProvider?>();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -408,6 +410,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
               return Column(
                 children: [
                   _buildMenuItem(item),
+                  if (item['title'] == 'Notifications' &&
+                      alerts != null &&
+                      alerts.supported) ...[
+                    _buildDivider(),
+                    _buildNotificationSwitch(alerts),
+                  ],
                   if (!isLast) _buildDivider(),
                 ],
               );
@@ -418,71 +426,113 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
+  Widget _buildNotificationSwitch(NotificationAlertProvider alerts) {
+    final onChanged = alerts.ready && !alerts.busy ? alerts.setEnabled : null;
+    return MergeSemantics(
+      child: _buildSettingsRow(
+        title: 'Pop-up notifications',
+        subtitle: alerts.error ??
+            (alerts.optedIn && !alerts.enabled
+                ? 'Allow notifications in your device settings.'
+                : 'Show alerts and play a sound while the app is open.'),
+        icon: Icons.notifications_active_outlined,
+        onTap: onChanged == null ? null : () => onChanged(!alerts.optedIn),
+        trailing: Padding(
+          padding: const EdgeInsetsDirectional.only(start: 8),
+          child: Switch(
+            value: alerts.optedIn,
+            onChanged: onChanged,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildMenuItem(Map<String, dynamic> item) {
+    final title = item['title'] as String;
+    return _buildSettingsRow(
+      title: title,
+      subtitle: item['subtitle'] as String,
+      icon: item['icon'] as IconData,
+      trailing: Icon(
+        Icons.chevron_right,
+        color: Colors.grey[400],
+      ),
+      onTap: () async {
+        final userType =
+            _userType ?? (await ApiService.getUserType())?.trim().toLowerCase();
+
+        if (!mounted) return;
+
+        if (userType == 'rider' && _riderRestrictedModules.contains(title)) {
+          final messenger = ScaffoldMessenger.of(context);
+          messenger.hideCurrentSnackBar();
+          messenger.showSnackBar(
+            const SnackBar(
+              content: Text(
+                'This module is not available for rider accounts.',
+              ),
+              backgroundColor: AppColors.warning,
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+          return;
+        }
+
+        // Handle menu item tap
+        if (title == 'My Orders') {
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (context) => MyOrderScreen(),
+            ),
+          );
+        } else if (title == 'Change Password') {
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (context) => ChangePasswordScreen(),
+            ),
+          );
+        } else if (title == 'Shipping Address') {
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (context) => ShippingAddressScreen(),
+            ),
+          );
+        } else if (title == 'Notifications') {
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (context) => NotificationScreen(),
+            ),
+          );
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('$title functionality coming soon!'),
+              backgroundColor: AppColors.brandPrimary,
+            ),
+          );
+        }
+      },
+    );
+  }
+
+  Widget _buildSettingsRow({
+    required String title,
+    required String subtitle,
+    required IconData icon,
+    required Widget trailing,
+    required VoidCallback? onTap,
+  }) {
     return Material(
       color: Colors.transparent,
       child: InkWell(
         borderRadius: BorderRadius.circular(12),
-        onTap: () async {
-          final title = item['title'] as String;
-          final userType = _userType ??
-              (await ApiService.getUserType())?.trim().toLowerCase();
-
-          if (!mounted) return;
-
-          if (userType == 'rider' && _riderRestrictedModules.contains(title)) {
-            final messenger = ScaffoldMessenger.of(context);
-            messenger.hideCurrentSnackBar();
-            messenger.showSnackBar(
-              const SnackBar(
-                content: Text(
-                  'This module is not available for rider accounts.',
-                ),
-                backgroundColor: AppColors.warning,
-                behavior: SnackBarBehavior.floating,
-              ),
-            );
-            return;
-          }
-
-          // Handle menu item tap
-          if (title == 'My Orders') {
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (context) => MyOrderScreen(),
-              ),
-            );
-          } else if (title == 'Change Password') {
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (context) => ChangePasswordScreen(),
-              ),
-            );
-          } else if (title == 'Shipping Address') {
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (context) => ShippingAddressScreen(),
-              ),
-            );
-          } else if (title == 'Notifications') {
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (context) => NotificationScreen(),
-              ),
-            );
-          } else {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text('$title functionality coming soon!'),
-                backgroundColor: AppColors.brandPrimary,
-              ),
-            );
-          }
-        },
+        onTap: onTap,
         child: Padding(
           padding: EdgeInsets.all(16),
           child: Row(
@@ -494,7 +544,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Icon(
-                  item['icon'],
+                  icon,
                   color: AppColors.brandPrimary,
                   size: 20,
                 ),
@@ -505,7 +555,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      item['title'],
+                      title,
                       style: TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.w600,
@@ -514,7 +564,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                     SizedBox(height: 2),
                     Text(
-                      item['subtitle'],
+                      subtitle,
                       style: TextStyle(
                         fontSize: 12,
                         color: Colors.grey[600],
@@ -523,10 +573,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   ],
                 ),
               ),
-              Icon(
-                Icons.chevron_right,
-                color: Colors.grey[400],
-              ),
+              trailing,
             ],
           ),
         ),

@@ -34,7 +34,12 @@ class _FarmDetailsScreenState extends State<FarmDetailsScreen> {
   String _searchQuery = '';
   final FocusNode _searchFocus = FocusNode();
   Map<String, dynamic>? _farm;
+  List<Map<String, dynamic>> _bloodlines = const [];
+  dynamic _selectedBloodlineId;
+  dynamic _appliedBloodlineId;
+  int _listingsRequest = 0;
   bool _isLoading = true;
+  bool _isListingsLoading = false;
   bool _isOpeningChat = false;
   String? _error;
   int _selectedTab = 0;
@@ -90,17 +95,27 @@ class _FarmDetailsScreenState extends State<FarmDetailsScreen> {
       });
     }
 
+    final request = ++_listingsRequest;
+    final farmFuture = _farmsService.fetchFarmWithListings(widget.farmId);
+    final bloodlinesFuture = _loadBloodlines();
+
     try {
-      final farm = await _farmsService.fetchFarmWithListings(widget.farmId);
-      if (!mounted) return;
+      final farm = await farmFuture;
+      final bloodlines = await bloodlinesFuture;
+      if (!mounted || request != _listingsRequest) return;
       setState(() {
         _farm = farm;
+        _bloodlines = bloodlines;
+        _selectedBloodlineId = null;
+        _appliedBloodlineId = null;
+        _isListingsLoading = false;
         _error = null;
         _isLoading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _listingsRequest) return;
       if (refresh && _farm != null) {
+        setState(() => _isListingsLoading = false);
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Failed to refresh farm')),
         );
@@ -110,6 +125,51 @@ class _FarmDetailsScreenState extends State<FarmDetailsScreen> {
           _isLoading = false;
         });
       }
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> _loadBloodlines() async {
+    try {
+      return await _farmsService.fetchFarmBloodlines(widget.farmId);
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  bool _sameBloodline(dynamic left, dynamic right) =>
+      left?.toString() == right?.toString();
+
+  Future<void> _selectBloodline(dynamic id) async {
+    final alreadySelected = id == null
+        ? _selectedBloodlineId == null
+        : _sameBloodline(_selectedBloodlineId, id);
+    final nextId = (id != null && alreadySelected) ? null : id;
+    final request = ++_listingsRequest;
+    setState(() {
+      _selectedBloodlineId = nextId;
+      _isListingsLoading = true;
+    });
+
+    try {
+      final farm = await _farmsService.fetchFarmListings(
+        widget.farmId,
+        bloodlineId: nextId,
+      );
+      if (!mounted || request != _listingsRequest) return;
+      setState(() {
+        _farm?['listings'] = farm['listings'] ?? const [];
+        _appliedBloodlineId = nextId;
+        _isListingsLoading = false;
+      });
+    } catch (_) {
+      if (!mounted || request != _listingsRequest) return;
+      setState(() {
+        _selectedBloodlineId = _appliedBloodlineId;
+        _isListingsLoading = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Failed to load gamefowl')),
+      );
     }
   }
 
@@ -592,6 +652,7 @@ class _FarmDetailsScreenState extends State<FarmDetailsScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          _buildBloodlineChips(),
           Align(
             alignment: Alignment.centerRight,
             child: Text(
@@ -600,7 +661,12 @@ class _FarmDetailsScreenState extends State<FarmDetailsScreen> {
             ),
           ),
           const SizedBox(height: 12),
-          if (listings.isEmpty)
+          if (_isListingsLoading)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 48),
+              child: Center(child: CircularProgressIndicator()),
+            )
+          else if (listings.isEmpty)
             _buildGamefowlEmptyState()
           else
             GridView.builder(
@@ -748,8 +814,67 @@ class _FarmDetailsScreenState extends State<FarmDetailsScreen> {
     );
   }
 
+  Widget _buildBloodlineChips() {
+    final bloodlines = _bloodlines.where((bloodline) {
+      final name = bloodline['name']?.toString().trim() ?? '';
+      return bloodline['id'] != null && name.isNotEmpty;
+    }).toList();
+    if (bloodlines.isEmpty) return const SizedBox.shrink();
+
+    final chips = <Map<String, dynamic>>[
+      {'id': null, 'name': 'All'},
+      ...bloodlines,
+    ];
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: SizedBox(
+        height: 36,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          itemCount: chips.length,
+          separatorBuilder: (_, __) => const SizedBox(width: 8),
+          itemBuilder: (context, index) {
+            final chip = chips[index];
+            final id = chip['id'];
+            final selected = id == null
+                ? _selectedBloodlineId == null
+                : _sameBloodline(_selectedBloodlineId, id);
+            return GestureDetector(
+              onTap: () => _selectBloodline(id),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: selected
+                      ? AppColors.brandPrimary.withOpacity(0.08)
+                      : Colors.grey[100],
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(
+                    color: selected
+                        ? AppColors.brandPrimary.withOpacity(0.4)
+                        : Colors.grey[300]!,
+                  ),
+                ),
+                child: Text(
+                  chip['name'].toString(),
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                    color: selected ? AppColors.brandPrimary : Colors.grey[700],
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
   Widget _buildGamefowlEmptyState() {
     final isSearching = _searchQuery.trim().isNotEmpty;
+    final filteringBloodline = _selectedBloodlineId != null;
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(48),
@@ -763,7 +888,12 @@ class _FarmDetailsScreenState extends State<FarmDetailsScreen> {
           Icon(Icons.shopping_bag_outlined,
               size: 64, color: Colors.grey.shade300),
           const SizedBox(height: 16),
-          Text(isSearching ? 'No matching gamefowl' : 'No gamefowl available',
+          Text(
+              isSearching
+                  ? 'No matching gamefowl'
+                  : filteringBloodline
+                      ? 'No gamefowl in this bloodline'
+                      : 'No gamefowl available',
               textAlign: TextAlign.center,
               style: TextStyle(
                   fontSize: 16,
@@ -773,7 +903,9 @@ class _FarmDetailsScreenState extends State<FarmDetailsScreen> {
           Text(
               isSearching
                   ? 'Try another search term or clear the search'
-                  : 'Gamefowl listings will appear here',
+                  : filteringBloodline
+                      ? 'Try another bloodline'
+                      : 'Gamefowl listings will appear here',
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 14, color: Colors.grey.shade500)),
         ],

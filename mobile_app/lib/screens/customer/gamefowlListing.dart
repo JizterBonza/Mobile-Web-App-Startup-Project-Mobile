@@ -1425,7 +1425,7 @@ class _gamefowlListingState extends State<gamefowlListing> {
                     _showAllPopular = false;
                   });
                 },
-                child: Container(
+                  child: Container(
                   padding:
                       const EdgeInsets
                           .symmetric(
@@ -1436,37 +1436,38 @@ class _gamefowlListingState extends State<gamefowlListing> {
                   decoration:
                       BoxDecoration(
                     color: isSelected
-                        ? AppColors
-                            .brandPrimary
-                            .withOpacity(
-                            0.08,
+                        ? const Color(
+                            0xFF3155B7,
                           )
-                        : Colors.grey[100],
+                        : const Color(
+                            0xFFFFF6D8,
+                          ),
                     borderRadius:
                         BorderRadius.circular(
                       20,
                     ),
                     border: Border.all(
                       color: isSelected
-                          ? AppColors
-                              .brandPrimary
-                              .withOpacity(
-                              0.4,
+                          ? const Color(
+                              0xFF3155B7,
                             )
-                          : Colors.grey[300]!,
+                          : const Color(
+                              0xFFEAD37A,
+                            ),
                     ),
                   ),
                   child: Text(
                     categoryName,
                     style: TextStyle(
-                      fontSize: 12,
+                      fontSize: 13,
                       fontWeight: isSelected
                           ? FontWeight.w600
                           : FontWeight.w500,
                       color: isSelected
-                          ? AppColors
-                              .brandPrimary
-                          : Colors.grey[700],
+                          ? Colors.white
+                          : const Color(
+                              0xFF214766,
+                            ),
                     ),
                   ),
                 ),

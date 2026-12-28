@@ -1,7 +1,8 @@
-import '../utils/url.dart';
+import '../utils/auth_flow_helper.dart';
 import '../utils/manila_time.dart';
 import '../utils/media_url.dart';
 import '../utils/price_format.dart';
+import '../utils/url.dart';
 
 String _readString(Map json, List<String> keys, [String fallback = '']) {
   for (final key in keys) {
@@ -43,7 +44,7 @@ String? _parseLastMessageSide(Map json) {
   if (sender.isEmpty) return null;
   final role = _readString(sender, ['role']).toLowerCase();
   if (role.isEmpty) return null;
-  return role == 'customer' ? 'outgoing' : 'incoming';
+  return AuthFlowHelper.isCustomerUserType(role) ? 'outgoing' : 'incoming';
 }
 
 /// Conversation row from GET /api/messages (`conversations` array).

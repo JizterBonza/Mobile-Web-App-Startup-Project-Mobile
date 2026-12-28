@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:hive_flutter/hive_flutter.dart';
+import '../constants/constants.dart';
 import '../utils/api_endpoints.dart';
 import '../utils/manila_time.dart';
 import 'order_status_service.dart';
@@ -35,6 +37,22 @@ class ApiService {
   static const String _profileImageUrlKey = 'profile_image_url';
 
   static Completer<bool>? _refreshCompleter;
+  static int? _refreshRevision;
+  static final _sessionChanges = ValueNotifier<int>(0);
+  static bool _sessionChanging = false;
+
+  static ValueListenable<int> get sessionChanges => _sessionChanges;
+  static int get sessionRevision => _sessionChanges.value;
+  static bool get sessionChanging => _sessionChanging;
+
+  static void _signalSessionChange({required bool changing}) {
+    _sessionChanging = changing;
+    _sessionChanges.value++;
+  }
+
+  /// Called when a refresh response rejects the saved session.
+  /// A missing refresh token does not call this.
+  static Future<void> Function()? onSessionRejected;
 
   /// Register a new user
   static Future<Map<String, dynamic>> register({
@@ -306,6 +324,7 @@ class ApiService {
   static Future<void> saveAuthSessionFromResponse(
     Map<dynamic, dynamic> responseData, {
     bool persistRefreshToken = true,
+    int? refreshRevision,
   }) async {
     String? token;
     String? userType;
@@ -428,47 +447,37 @@ class ApiService {
 
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_tokenKey, token);
-      if (persistRefreshToken &&
-          refreshToken != null &&
-          refreshToken.isNotEmpty) {
-        await prefs.setString(_refreshTokenKey, refreshToken);
-      }
-      if (expiresAt != null && expiresAt.isNotEmpty) {
-        await prefs.setString(_tokenExpiresAtKey, expiresAt);
-      }
-      if (userType != null && userType.isNotEmpty) {
-        await prefs.setString(_userTypeKey, userType);
-      }
-      if (userId != null && userId.isNotEmpty) {
-        await prefs.setString(_userIdKey, userId);
-      }
-      if (userName != null && userName.isNotEmpty) {
-        await prefs.setString(_userNameKey, userName);
-      }
-      if (userEmail != null && userEmail.isNotEmpty) {
-        await prefs.setString(_userEmailKey, userEmail);
-      }
-      if (userMobileNumber != null && userMobileNumber.isNotEmpty) {
-        await prefs.setString(_userMobileNumberKey, userMobileNumber);
-      }
-      if (userAddress != null && userAddress.isNotEmpty) {
-        await prefs.setString(_userAddressKey, userAddress);
-      }
-      if (firstName != null && firstName.isNotEmpty) {
-        await prefs.setString(_firstNameKey, firstName);
-      }
-      if (middleName != null && middleName.isNotEmpty) {
-        await prefs.setString(_middleNameKey, middleName);
-      }
-      if (lastName != null && lastName.isNotEmpty) {
-        await prefs.setString(_lastNameKey, lastName);
-      }
-      if (sawUserDetail) {
-        if (profileImageUrl != null) {
-          await prefs.setString(_profileImageUrlKey, profileImageUrl);
-        } else {
-          await prefs.remove(_profileImageUrlKey);
+      if (refreshRevision != null && refreshRevision != sessionRevision) return;
+      if (refreshRevision == null) _signalSessionChange(changing: true);
+      final revision = sessionRevision;
+      final values = <String, String?>{
+        _tokenKey: token,
+        if (persistRefreshToken) _refreshTokenKey: refreshToken,
+        _tokenExpiresAtKey: expiresAt,
+        _userTypeKey: userType?.trim(),
+        _userIdKey: userId,
+        _userNameKey: userName,
+        _userEmailKey: userEmail,
+        _userMobileNumberKey: userMobileNumber,
+        _userAddressKey: userAddress,
+        _firstNameKey: firstName,
+        _middleNameKey: middleName,
+        _lastNameKey: lastName,
+        if (sawUserDetail) _profileImageUrlKey: profileImageUrl,
+      };
+      try {
+        await Future.wait([
+          for (final entry in values.entries)
+            if (entry.value?.isNotEmpty == true)
+              prefs.setString(entry.key, entry.value!),
+          if (refreshRevision == null && userType?.trim().isNotEmpty != true)
+            prefs.remove(_userTypeKey),
+          if (sawUserDetail && profileImageUrl?.isNotEmpty != true)
+            prefs.remove(_profileImageUrlKey),
+        ]);
+      } finally {
+        if (refreshRevision == null && revision == sessionRevision) {
+          _signalSessionChange(changing: false);
         }
       }
     } catch (e) {
@@ -526,18 +535,23 @@ class ApiService {
 
   /// Exchange a refresh token for a new access token (POST /api/refresh).
   static Future<bool> refreshAccessToken() async {
-    if (_refreshCompleter != null) {
+    if (sessionChanging) return false;
+    final revision = sessionRevision;
+    if (_refreshRevision == revision && _refreshCompleter != null) {
       return _refreshCompleter!.future;
     }
 
     final completer = Completer<bool>();
     _refreshCompleter = completer;
+    _refreshRevision = revision;
 
     try {
       final prefs = await SharedPreferences.getInstance();
       final refreshToken = prefs.getString(_refreshTokenKey);
 
-      if (refreshToken == null || refreshToken.isEmpty) {
+      if (revision != sessionRevision ||
+          refreshToken == null ||
+          refreshToken.isEmpty) {
         completer.complete(false);
         return false;
       }
@@ -551,26 +565,49 @@ class ApiService {
         body: jsonEncode({'refresh_token': refreshToken}),
       );
 
+      if (revision != sessionRevision) {
+        completer.complete(false);
+        return false;
+      }
+
       final responseData = jsonDecode(response.body);
 
       if (response.statusCode >= 200 &&
           response.statusCode < 300 &&
           responseData is Map) {
-        await saveAuthSessionFromResponse(responseData);
-        completer.complete(true);
-        return true;
+        await saveAuthSessionFromResponse(
+          responseData,
+          refreshRevision: revision,
+        );
+        final current = revision == sessionRevision;
+        completer.complete(current);
+        return current;
       }
 
-      await _clearAuthSession();
+      if (onSessionRejected != null) {
+        await onSessionRejected!();
+      } else {
+        await _clearAuthSession();
+      }
       completer.complete(false);
       return false;
     } catch (e) {
       print('Error refreshing access token: $e');
-      await _clearAuthSession();
+      if (revision == sessionRevision) {
+        final reject = onSessionRejected;
+        if (reject == null) {
+          await _clearAuthSession();
+        } else {
+          await reject();
+        }
+      }
       completer.complete(false);
       return false;
     } finally {
-      _refreshCompleter = null;
+      if (identical(_refreshCompleter, completer)) {
+        _refreshCompleter = null;
+        _refreshRevision = null;
+      }
     }
   }
 
@@ -692,10 +729,11 @@ class ApiService {
   }
 
   /// Get the stored authentication token, refreshing it when expired.
-  static Future<String?> getToken() async {
+  static Future<String?> getToken({bool allowExpired = false}) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString(_tokenKey);
+      if (allowExpired) return token;
       if (token == null || token.isEmpty) {
         if (await _canRefreshSession()) {
           final refreshed = await refreshAccessToken();
@@ -834,6 +872,7 @@ class ApiService {
   }
 
   static Future<void> _clearAuthSession() async {
+    if (!sessionChanging) _signalSessionChange(changing: true);
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(_tokenKey);
@@ -863,6 +902,7 @@ class ApiService {
   /// identifier are preserved so the next login is pre-filled, while the
   /// access and refresh tokens are always cleared.
   static Future<void> clearToken() async {
+    if (!sessionChanging) _signalSessionChange(changing: true);
     try {
       final prefs = await SharedPreferences.getInstance();
 
@@ -870,7 +910,9 @@ class ApiService {
       final savedLogin = prefs.getString(_savedLoginKey);
       final savedLoginType = prefs.getString(_savedLoginTypeKey);
 
-      await prefs.clear();
+      final userKeys = prefs.getKeys()
+        ..remove(AppConfig.popupNotificationsPreferenceKey);
+      await Future.wait(userKeys.map(prefs.remove));
 
       if (rememberMe) {
         await prefs.setBool(_rememberMeKey, true);
@@ -891,9 +933,10 @@ class ApiService {
   static Future<Map<String, dynamic>> logout({
     String? token,
   }) async {
+    if (!sessionChanging) _signalSessionChange(changing: true);
     try {
       // Use provided token or get from SharedPreferences
-      final authToken = token ?? await getToken();
+      final authToken = token ?? await getToken(allowExpired: true);
 
       if (authToken == null || authToken.isEmpty) {
         // Clear any remaining data
@@ -954,6 +997,12 @@ class ApiService {
         'data': null,
       };
     }
+  }
+
+  /// Clears the saved session and cached records, keeping Remember me.
+  static Future<void> clearLocalSession() async {
+    await clearToken();
+    await _clearAllCache();
   }
 
   /// Clear all Hive cached data

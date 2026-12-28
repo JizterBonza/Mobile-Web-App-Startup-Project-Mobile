@@ -1,7 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:agriconnect/constants/constants.dart';
+import 'package:agriconnect/models/addressModel.dart';
 import 'package:agriconnect/models/catalog_search.dart';
 
+import 'package:agriconnect/provider/address_provider.dart';
 import 'package:agriconnect/provider/badge_provider.dart';
 import 'package:agriconnect/provider/category_provider.dart';
 import 'package:agriconnect/provider/items_provider.dart';
@@ -9,9 +13,11 @@ import 'package:agriconnect/provider/klasrum_provider.dart';
 import 'package:agriconnect/provider/message_provider.dart';
 import 'package:agriconnect/provider/shops_provider.dart';
 import 'package:agriconnect/screens/customer/customerDashboardScreen.dart';
+import 'package:agriconnect/screens/customer/farmDetailsScreen.dart';
 import 'package:agriconnect/screens/customer/farmGamefowlListingDetailScreen.dart';
 import 'package:agriconnect/screens/customer/productDetailScreen.dart';
 import 'package:agriconnect/screens/customer/shopScreen.dart';
+import 'package:agriconnect/services/api_service.dart';
 import 'package:agriconnect/services/farms_service.dart';
 import 'package:agriconnect/services/featured_service.dart';
 import 'package:agriconnect/services/items_services.dart';
@@ -20,6 +26,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -111,6 +120,9 @@ class _Farms extends FarmsService {
   Future<Map<String, dynamic>> fetchFarmGamefowlListing(dynamic id) async =>
       {'id': id, 'name': 'Opened gamefowl', 'price': 1500};
   @override
+  Future<Map<String, dynamic>> fetchFarmWithListings(dynamic id) async =>
+      {'id': id, 'name': 'Greenfield Farm', 'listings': []};
+  @override
   Future<List<Map<String, dynamic>>> fetchFarms() async => [];
 }
 
@@ -119,9 +131,21 @@ class _Featured extends FeaturedService {
   Future<List<Map<String, dynamic>>> fetchFeaturedProducts() async => [];
 }
 
+class _DeniedLocation extends GeolocatorPlatform {
+  int permissionChecks = 0;
+
+  @override
+  Future<LocationPermission> checkPermission() async {
+    permissionChecks++;
+    return LocationPermission.deniedForever;
+  }
+}
+
 Future<_SearchService> _show(WidgetTester tester,
     {bool dashboard = false,
     bool grouped = false,
+    FeaturedService? featuredService,
+    AddressProvider? addressProvider,
     List<Map<String, dynamic>> catalog = _catalog}) async {
   tester.view.physicalSize = const Size(390, 1000);
   tester.view.devicePixelRatio = 1;
@@ -130,6 +154,8 @@ Future<_SearchService> _show(WidgetTester tester,
   final service = _SearchService()..grouped = grouped;
   await tester.pumpWidget(MultiProvider(
     providers: [
+      ChangeNotifierProvider<AddressProvider>(
+          create: (_) => addressProvider ?? AddressProvider()),
       ChangeNotifierProvider<CategoryProvider>(create: (_) => _Categories()),
       ChangeNotifierProvider<ItemsProvider>(
           create: (_) => _Items(service, catalog)),
@@ -141,7 +167,8 @@ Future<_SearchService> _show(WidgetTester tester,
     child: MaterialApp(
         home: dashboard
             ? CustomerDashboardScreen(
-                farmsService: _Farms(), featuredService: _Featured())
+                farmsService: _Farms(),
+                featuredService: featuredService ?? _Featured())
             : const ShopScreen(shopId: 1)),
   ));
   await tester.pumpAndSettle();
@@ -201,6 +228,208 @@ void main() {
     dotenv.testLoad(
         fileInput:
             'TEST_URL=https://example.test\nSTAGING_URL=https://example.test\nPROD_URL=https://example.test');
+  });
+
+  testWidgets('guests see a store carousel without a location prompt',
+      (tester) async {
+    final previousLocation = GeolocatorPlatform.instance;
+    final location = _DeniedLocation();
+    GeolocatorPlatform.instance = location;
+    addTearDown(() => GeolocatorPlatform.instance = previousLocation);
+
+    final storeRequests = <http.Request>[];
+    await http.runWithClient(() async {
+      await _show(tester, dashboard: true);
+
+      expect(storeRequests.single.url.path, '/api/shops');
+      expect(storeRequests.single.url.queryParameters, {'limit': '6'});
+      expect(storeRequests.single.headers['authorization'], isNull);
+      expect(location.permissionChecks, 0);
+      expect(find.text('Use my location'), findsNothing);
+      expect(find.text('Stores'), findsOneWidget);
+
+      final firstStore = find.text('First Store');
+      expect(firstStore, findsOneWidget);
+      final carousel =
+          find.ancestor(of: firstStore, matching: find.byType(PageView));
+      final controller = tester.widget<PageView>(carousel).controller!;
+      await tester.ensureVisible(carousel);
+      await tester.drag(carousel, const Offset(-300, 0));
+      await tester.pumpAndSettle();
+      expect(controller.page, greaterThan(0));
+      expect(find.text('Second Store').hitTestable(), findsOneWidget);
+    },
+        () => MockClient((request) async {
+              if (!request.url.path.startsWith('/api/shops')) {
+                return http.Response('{}', 404);
+              }
+              storeRequests.add(request);
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': [
+                    {'id': 1, 'shop_name': 'First Store'},
+                    {'id': 2, 'shop_name': 'Second Store'},
+                  ],
+                }),
+                200,
+              );
+            }));
+  });
+
+  testWidgets(
+      'nearby stores track the saved address and handle stale responses',
+      (tester) async {
+    await ApiService.saveAuthSessionFromResponse({
+      'token': 'nearby-test-token',
+      'user_id': 7,
+      'user_type': 'customer',
+    });
+    final addresses = AddressProvider();
+    final nearbyRequests = <http.Request>[];
+    final nearbyResponses = <Completer<http.Response>>[];
+    final requestPaths = <String>[];
+    final home = AddressModel(
+      id: 1,
+      label: 'Home delivery',
+      recipientName: 'Customer',
+      phone: '09123456789',
+      addressLine1: 'Home address',
+      latitude: 7.45,
+      longitude: 125.8,
+      isDefault: true,
+    );
+    final work = home.copyWith(
+      id: 2,
+      label: 'Work delivery',
+      latitude: 7.51,
+      longitude: 125.91,
+      isDefault: false,
+    );
+    final unpinned = AddressModel(
+      id: 3,
+      label: 'Unpinned delivery',
+      recipientName: 'Customer',
+      phone: '09123456789',
+      addressLine1: 'Unpinned address',
+    );
+    http.Response shopResponse(List<String> names) => http.Response(
+          jsonEncode({
+            'success': true,
+            'data': [
+              for (final (index, name) in names.indexed)
+                {'id': 20 - index, 'shop_name': name},
+            ],
+          }),
+          200,
+        );
+
+    await http.runWithClient(() async {
+      final search = await _show(tester,
+          dashboard: true,
+          grouped: true,
+          addressProvider: addresses,
+          featuredService: FeaturedService());
+      expect(nearbyRequests.single.url.queryParameters, {
+        'lat': '7.45',
+        'long': '125.8',
+        'radius_km': AppConfig.nearbyAgrivetRadiusKm.toString(),
+      });
+      expect(AppConfig.nearbyAgrivetRadiusKm, 25);
+      expect(nearbyRequests.single.headers['authorization'], isNull);
+      expect(nearbyRequests.single.headers['accept'], 'application/json');
+      expect(requestPaths, isNot(contains('/api/shops')));
+      expect(find.text('Use my location'), findsNothing);
+      nearbyResponses.single
+          .complete(shopResponse(['Zulu Store', 'Alpha Store']));
+      await tester.pumpAndSettle();
+      final firstStore = find.text('Zulu Store');
+      expect(firstStore, findsOneWidget);
+      final carousel =
+          find.ancestor(of: firstStore, matching: find.byType(PageView));
+      expect(tester.widget<PageView>(carousel).controller!.page, 0);
+      expect(tester.getCenter(firstStore).dx, lessThan(195));
+
+      expect(find.text('Change address'), findsNothing);
+      addresses.selectAddress(work);
+      await tester.pump();
+      expect(firstStore, findsNothing);
+      expect(nearbyRequests[1].url.queryParameters['lat'], '7.51');
+
+      addresses.selectAddress(work.copyWith(latitude: 7.52));
+      await tester.pump();
+      expect(nearbyRequests[2].url.queryParameters['lat'], '7.52');
+      nearbyResponses[2].complete(shopResponse(['Updated Pin Store']));
+      await tester.pumpAndSettle();
+      expect(find.text('Updated Pin Store'), findsOneWidget);
+      nearbyResponses[1].complete(shopResponse(['Stale Store']));
+      await tester.pumpAndSettle();
+      expect(find.text('Stale Store'), findsNothing);
+      expect(find.text('Updated Pin Store'), findsOneWidget);
+
+      addresses.selectAddress(unpinned);
+      await tester.pumpAndSettle();
+      expect(nearbyRequests, hasLength(3));
+      expect(find.text('Stores'), findsOneWidget);
+      expect(find.text('General Store'), findsOneWidget);
+      expect(find.text('Updated Pin Store'), findsNothing);
+
+      addresses.selectAddress(home);
+      await tester.pump();
+      expect(find.text('General Store'), findsNothing);
+      expect(nearbyRequests, hasLength(4));
+      nearbyResponses.last.completeError(http.ClientException('offline'));
+      await tester.pumpAndSettle();
+      expect(find.text('Could not load nearby stores.'), findsOneWidget);
+      final retry = find.text('Retry');
+      await tester.ensureVisible(retry);
+      await tester.tap(retry);
+      await tester.pump();
+      expect(nearbyRequests.last.url, nearbyRequests.first.url);
+      nearbyResponses.last.complete(shopResponse([]));
+      await tester.pumpAndSettle();
+      expect(find.text('No stores found near this delivery address.'),
+          findsOneWidget);
+      expect(firstStore, findsNothing);
+      expect(requestPaths, contains('/api/featured'));
+
+      await tester.enterText(find.byType(TextField), 'kelso');
+      await tester.pump(const Duration(milliseconds: 500));
+      search.groupedPending.single.complete(_groupedResponse());
+      await tester.pumpAndSettle();
+      expect(find.text('Kelso Agrivet Supply'), findsOneWidget);
+    },
+        () => MockClient((request) {
+              final path = request.url.path;
+              requestPaths.add(path);
+              if (path == '/api/addresses/user/7') {
+                return Future.value(http.Response(
+                  jsonEncode([home.toJson(), work.toJson(), unpinned.toJson()]),
+                  200,
+                ));
+              }
+              if (path == '/api/shops/nearby') {
+                nearbyRequests.add(request);
+                final response = Completer<http.Response>();
+                nearbyResponses.add(response);
+                return response.future;
+              }
+              if (path == '/api/shops') {
+                return Future.value(shopResponse(['General Store']));
+              }
+              if (path == '/api/featured') {
+                return Future.value(http.Response(
+                  jsonEncode({
+                    'success': true,
+                    'data': {
+                      'products': [_catalog.first]
+                    }
+                  }),
+                  200,
+                ));
+              }
+              return Future.value(http.Response('{}', 404));
+            }));
   });
 
   testWidgets('store drafts suggest without changing grid and submit filters',
@@ -594,6 +823,50 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('farm-only search shows the partner farm and opens its details',
+      (tester) async {
+    final service = await _show(tester, dashboard: true, grouped: true);
+    final response = CatalogSearchResponse.fromJson({
+      'success': true,
+      'query': 'feed',
+      'data': {
+        'items': [],
+        'shops': [],
+        'farms': [
+          {
+            'farm_id': 4,
+            'name': 'Greenfield Farm',
+          }
+        ],
+        'gamefowl': [],
+      },
+      'count': {'items': 0, 'shops': 0, 'farms': 1, 'gamefowl': 0},
+    });
+    await tester.enterText(find.byType(TextField), 'feed');
+    await tester.pump(const Duration(milliseconds: 500));
+    service.groupedPending.last.complete(response);
+    await tester.pumpAndSettle();
+    expect(
+        find.descendant(
+            of: _dropdown, matching: find.text('Partner Gamefarms')),
+        findsOneWidget);
+    expect(
+        find.byKey(const ValueKey('search-suggestion-farm-4')), findsOneWidget);
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pump();
+    service.groupedPending.last.complete(response);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('No matches found for'), findsNothing);
+    expect(find.text('Greenfield Farm'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('search-result-farm-4')));
+    await tester.pumpAndSettle();
+    final screen =
+        tester.widget<FarmDetailsScreen>(find.byType(FarmDetailsScreen));
+    expect(screen.farmId, 4);
+    expect(screen.farmName, 'Greenfield Farm');
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
       'shop-only and gamefowl-only hits avoid a false no-results message',

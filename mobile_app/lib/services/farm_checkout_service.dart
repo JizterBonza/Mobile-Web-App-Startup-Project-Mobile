@@ -76,6 +76,7 @@ class FarmCheckoutService {
         throw FarmApiException(
             decoded['message']?.toString() ?? 'Unable to complete the request.',
             statusCode: response.statusCode,
+            code: decoded['code']?.toString(),
             errors: farmMap(decoded['errors']),
             data: farmMap(decoded['data'] ?? decoded),
             retryAfter: response.headers['retry-after']);

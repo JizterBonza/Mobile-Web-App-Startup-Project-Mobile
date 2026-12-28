@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 
+import '../constants/constants.dart';
 import '../models/farm_checkout.dart';
 import '../models/gamefowl_request_draft.dart';
 import '../services/farm_checkout_service.dart';
@@ -251,9 +252,10 @@ class FarmCheckoutController extends ChangeNotifier {
     if (_alive && canQuote && message == null) await refreshQuote();
   }
 
-  Future<void> submit() async {
-    if (submitting || order != null) return;
-    if (!hasAttempt) {
+  Future<FarmApiException?> submit() async {
+    if (submitting || order != null) return null;
+    final retrying = hasAttempt;
+    if (!retrying) {
       if (!canSubmit) {
         if (quote?.expired == true) {
           await refreshQuote();
@@ -261,20 +263,20 @@ class FarmCheckoutController extends ChangeNotifier {
               'Your quote expired. Review the refreshed amounts before placing the order.';
           _notify();
         }
-        return;
+        return null;
       }
       errors = FarmBirdDetails.validateItems(birds);
       if (errors.isNotEmpty) {
         message = 'Check the bird details below.';
         _notify();
-        return;
+        return null;
       }
     }
     submitting = true;
     message = null;
     _notify();
     try {
-      if (!hasAttempt) {
+      if (!retrying) {
         if (await service.loadRecovery() != null) {
           throw const FarmApiException(
               'Resolve your pending checkout from Orders before submitting another one.');
@@ -321,21 +323,25 @@ class FarmCheckoutController extends ChangeNotifier {
             'quantity',
             'address'
           ].any(lowerMessage.contains);
-      if (e.statusCode == 422 || rejectedQuote) {
+      final maintenance = e.code == AppConfig.checkoutMaintenanceCode;
+      // A previous attempt may have created an order before a maintenance reply.
+      if (maintenance ? !retrying : e.statusCode == 422 || rejectedQuote) {
         try {
           await service.clearRecovery();
           recovery = null;
-          quote = null;
+          if (!maintenance) quote = null;
         } catch (storageError) {
           message = '$message\n$storageError';
         }
       }
+      return e;
     } catch (e) {
       message = e.toString();
     } finally {
       submitting = false;
       _notify();
     }
+    return null;
   }
 
   Future<void> refreshOrder({String? purpose}) async {

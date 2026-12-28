@@ -10,7 +10,11 @@ class AuthFlowHelper {
 
 
 
-  static const validUserTypes = ['customer', 'rider'];
+  static const breederUserType = 'breeder';
+  static const validUserTypes = ['customer', 'rider', breederUserType];
+
+  static bool isCustomerUserType(String? userType) =>
+      userType == 'customer' || userType == breederUserType;
 
 
 
@@ -27,6 +31,8 @@ class AuthFlowHelper {
         return '/riderDashboard';
 
       case 'customer':
+
+      case breederUserType:
 
       default:
 
@@ -66,7 +72,7 @@ class AuthFlowHelper {
 
     if (userType != null && userType.isNotEmpty) {
 
-      return userType.toLowerCase();
+      return userType.trim().toLowerCase();
 
     }
 
